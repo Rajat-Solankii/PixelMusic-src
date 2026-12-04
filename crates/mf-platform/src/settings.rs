@@ -624,7 +624,7 @@ impl SettingKey {
             YouTubePersonalHome => Bool(true),
             YouTubePersonalRadio => Bool(true),
             FilterWords => Str(DEFAULT_FILTER_WORDS_JSON.into()),
-            PureYtMusic => Bool(false),
+            PureYtMusic => Bool(true),
             LastFmExplore => Bool(true),
             LastFmSmartMix => Bool(false),
             LastFmShowMixes => Bool(true),
