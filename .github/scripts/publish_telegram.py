@@ -1,0 +1,228 @@
+"""Posts a finished PixelMusic build to a Telegram channel through MTProto (Pyrofork), as VortexApp does.
+
+The Bot HTTP API caps uploads at 50 MB; MTProto with an api_id/api_hash lets the same bot upload files up to
+2 GB, so the Windows, Linux and macOS packages all go up in full. One summary message (version, branch, commits,
+each platform's result, a link to the build), then every built file as a reply to it.
+
+Environment: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (repository secrets),
+optional TELEGRAM_THREAD_ID (a forum topic), VERSION, RESULT_WINDOWS, RESULT_LINUX, RESULT_MACOS, and the
+GITHUB_* variables Actions sets. Files: every package under the directory given as the first argument.
+
+Usage: python3 .github/scripts/publish_telegram.py dist
+"""
+
+import asyncio
+import html
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_MESSAGE_CHARS = 4096
+MAX_UPLOAD = 2000 * 1024 * 1024
+PACKAGE_SUFFIXES = ("-Setup.exe", "-portable.zip", ".AppImage", ".tar.gz", ".dmg")
+
+# What each file is for, shown under the summary; matched on the file name
+HINTS: list[tuple[str, str]] = [
+    ("-Setup.exe", "<b>Setup.exe:</b> Windows installer (recommended)"),
+    ("-portable.zip", "<b>portable.zip:</b> Windows, no install"),
+    ("x86_64.AppImage", "<b>x86_64 AppImage:</b> Linux PCs"),
+    ("aarch64.AppImage", "<b>aarch64 AppImage:</b> Linux on ARM"),
+    (".tar.gz", "<b>tar.gz:</b> Linux, unpack and run"),
+    ("arm64.dmg", "<b>arm64 dmg:</b> Apple silicon Macs"),
+    ("x86_64.dmg", "<b>x86_64 dmg:</b> Intel Macs"),
+]
+
+ICONS = {"success": "✅", "failure": "❌", "cancelled": "⏹", "skipped": "⏭"}
+
+
+def parse_chat_id(raw_chat_id: str) -> int | str:
+    """Numeric chat IDs (-100...) become int; t.me links and names become @usernames."""
+    cleaned = raw_chat_id.strip()
+    lowered = cleaned.lower()
+    if "t.me/+" in lowered or "joinchat/" in lowered:
+        raise ValueError(
+            "Private channels must use the numeric ID (e.g. -1001234567890) in TELEGRAM_CHAT_ID, "
+            "not an invite link (t.me/+...)."
+        )
+    if "t.me/" in lowered:
+        handle = cleaned.split("t.me/", 1)[1].strip().strip("/")
+        return handle if handle.startswith("@") else f"@{handle}"
+    if cleaned.lstrip("-").isdigit():
+        return int(cleaned)
+    return cleaned
+
+
+def collect_packages(dist: Path) -> list[Path]:
+    return sorted(p for p in dist.rglob("*") if p.is_file() and p.name.endswith(PACKAGE_SUFFIXES))
+
+
+def commit_lines() -> tuple[list[str], int]:
+    """The subjects of this push's commits (the last 10) and how many there were in all."""
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+    try:
+        commits = json.loads(Path(event_path).read_text(encoding="utf-8")).get("commits") or []
+    except (OSError, ValueError):
+        commits = []
+    if commits:
+        lines = [f"{c['id'][:7]} {c['message'].splitlines()[0] if c['message'] else ''}" for c in commits[-10:]]
+        return lines, len(commits)
+    sha = os.environ.get("GITHUB_SHA", "")[:7]
+    try:
+        subject = subprocess.check_output(["git", "log", "-1", "--format=%s"]).decode("utf-8", "replace").strip()
+    except Exception:
+        subject = "(no message)"
+    return [f"{sha} {subject}"], 1
+
+
+def commit_author() -> str:
+    try:
+        author = subprocess.check_output(["git", "log", "-1", "--format=%an"]).decode("utf-8", "replace").strip()
+    except Exception:
+        author = ""
+    return author or os.environ.get("GITHUB_ACTOR", "Unknown")
+
+
+def size_label(path: Path) -> str:
+    return f"{path.stat().st_size / (1024 * 1024):.1f} MB"
+
+
+def build_message_html(packages: list[Path]) -> str:
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    sha = os.environ.get("GITHUB_SHA", "")
+    run_url = f"{server}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+    commit_url = f"{server}/{repo}/commit/{sha}"
+    version = os.environ.get("VERSION", "").strip()
+    branch = os.environ.get("GITHUB_REF_NAME", "?")
+
+    lines, total = commit_lines()
+    bullets = [f"• {html.escape(line[:180])}" for line in lines]
+    if total > len(lines):
+        bullets.append(f"… and {total - len(lines)} more")
+
+    results = "   ".join(
+        f"{ICONS.get(os.environ.get(var, ''), '❔')} {name}"
+        for name, var in (("Windows", "RESULT_WINDOWS"), ("Linux", "RESULT_LINUX"), ("macOS", "RESULT_MACOS"))
+    )
+    names = [p.name for p in packages]
+    hints = [hint for marker, hint in HINTS if any(marker in n for n in names)]
+    hints_block = f"\n\n💡 <b>Which file to download?</b>\n<blockquote>{chr(10).join(hints)}</blockquote>" if hints else ""
+
+    prefix = (
+        f"🎵 <b>PixelMusic {'v' + html.escape(version) if version else 'build'}</b> 🎵\n\n"
+        f"Branch: <code>{html.escape(branch)}</code>\n"
+        f"Commit by: {html.escape(commit_author())}\n"
+        f"Commit hash: <a href=\"{commit_url}\">#{html.escape(sha[:7] or 'unknown')}</a>\n"
+        f"Files: {len(packages)}\n\n"
+        f"📝 <b>Changes:</b>\n<blockquote>"
+    )
+    suffix = (
+        f"</blockquote>\n\n"
+        f"🛠 <b>Builds:</b>\n{results}\n"
+        f"<a href=\"{run_url}\">Build log and all files</a>"
+        f"{hints_block}"
+    )
+    budget = max(200, MAX_MESSAGE_CHARS - len(prefix) - len(suffix))
+    kept: list[str] = []
+    used = 0
+    for bullet in bullets:
+        cost = len(bullet) + (1 if kept else 0)
+        if used + cost > budget:
+            break
+        kept.append(bullet)
+        used += cost
+    return f"{prefix}{chr(10).join(kept) or '• New build'}{suffix}"
+
+
+async def publish(dist: Path) -> None:
+    from pyrogram import Client
+    from pyrogram.enums import ParseMode
+
+    chat_id = parse_chat_id(os.environ["TELEGRAM_CHAT_ID"])
+    raw_thread_id = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
+    thread_id = int(raw_thread_id) if raw_thread_id.isdigit() else None
+
+    packages = collect_packages(dist)
+    for package in packages:
+        print(f"Found {package.name} ({size_label(package)})", flush=True)
+    too_big = [p for p in packages if p.stat().st_size > MAX_UPLOAD]
+    packages_to_send = [p for p in packages if p not in too_big]
+
+    async with Client(
+        name="pixelmusic_build_publisher",
+        api_id=int(os.environ["TELEGRAM_API_ID"]),
+        api_hash=os.environ["TELEGRAM_API_HASH"],
+        bot_token=os.environ["TELEGRAM_BOT_TOKEN"],
+        in_memory=True,
+        workers=8,
+        max_concurrent_transmissions=4,
+        sleep_threshold=60,
+    ) as app:
+        try:
+            resolved_chat = await app.get_chat(chat_id)
+        except Exception:
+            print(
+                f"ERROR: Could not resolve Telegram chat {chat_id!r}. Check that the bot is an admin of the "
+                "channel with Post Messages permission, or use a public @username.",
+                file=sys.stderr,
+            )
+            raise
+        target = resolved_chat.id
+        print(f"Resolved channel: {resolved_chat.title} ({target})", flush=True)
+
+        summary = await app.send_message(
+            chat_id=target,
+            text=build_message_html(packages),
+            parse_mode=ParseMode.HTML,
+            reply_to_message_id=thread_id,
+            disable_web_page_preview=True,
+        )
+        reply_to = summary.id
+
+        failed: list[str] = []
+        for package in packages_to_send:
+            print(f"Uploading {package.name} ({size_label(package)})...", flush=True)
+            for attempt in range(1, 4):
+                try:
+                    await app.send_document(
+                        chat_id=target,
+                        document=str(package),
+                        file_name=package.name,
+                        caption=html.escape(package.name),
+                        parse_mode=ParseMode.HTML,
+                        reply_to_message_id=reply_to,
+                        force_document=True,
+                    )
+                    print(f"Uploaded {package.name}", flush=True)
+                    break
+                except Exception as exc:
+                    print(f"[Attempt {attempt}/3] Failed uploading {package.name}: {exc}", flush=True)
+                    if attempt == 3:
+                        failed.append(package.name)
+                    else:
+                        await asyncio.sleep(5 * attempt)
+
+        missed = [f"{p.name} ({size_label(p)}, over 2 GB)" for p in too_big] + [f"{n} (upload failed)" for n in failed]
+        if missed:
+            run_url = (
+                f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}"
+                f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+            )
+            listed = "\n".join(f"• {html.escape(m)}" for m in missed)
+            await app.send_message(
+                chat_id=target,
+                text=f"Not uploaded, download from the build:\n{listed}\n<a href=\"{run_url}\">Open the build's files</a>",
+                parse_mode=ParseMode.HTML,
+                reply_to_message_id=reply_to,
+                disable_web_page_preview=True,
+            )
+
+    print(f"Uploaded {len(packages_to_send) - len(failed)} file(s); {len(missed)} only linked", flush=True)
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(publish(Path(sys.argv[1] if len(sys.argv) > 1 else "dist")))

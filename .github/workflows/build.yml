@@ -332,9 +332,10 @@ jobs:
           if-no-files-found: error
 
   # Posts a push to main to the Telegram channel: the commits, each platform's result, and the built files
-  # (Telegram bots upload up to 50 MB each; bigger ones are linked). Only a push to main posts: manual runs,
+  # (up to 2 GB each through MTProto; bigger ones are linked). Only a push to main posts: manual runs,
   # pull requests and release tags never do. Needs the repository secrets TELEGRAM_BOT_TOKEN and
-  # TELEGRAM_CHAT_ID; without them it does nothing. Runs when a build failed too.
+  # TELEGRAM_CHAT_ID, plus TELEGRAM_API_ID and TELEGRAM_API_HASH for the large uploads; without the first two it
+  # does nothing. Runs when a build failed too.
   telegram:
     name: Post to Telegram
     needs: [meta, windows, linux, macos]
@@ -361,13 +362,27 @@ jobs:
           pattern: pixelmusic-*
           path: dist
           merge-multiple: true
+      # As VortexApp: MTProto (Pyrofork) with TELEGRAM_API_ID / TELEGRAM_API_HASH uploads files up to 2 GB.
+      # Without those two secrets the Bot HTTP API script posts instead (files over 50 MB are only linked).
+      - name: Install Pyrofork for Telegram upload
+        if: steps.secrets.outputs.ready == 'true'
+        run: python3 -m pip install --quiet pyrofork TgCrypto-pyrofork
       - name: Post
         if: steps.secrets.outputs.ready == 'true'
         env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
           VERSION: ${{ needs.meta.outputs.version }}
           RESULT_WINDOWS: ${{ needs.windows.result }}
           RESULT_LINUX: ${{ needs.linux.result }}
           RESULT_MACOS: ${{ needs.macos.result }}
-        run: bash .github/scripts/telegram_post.sh dist
+        run: |
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            python3 .github/scripts/publish_telegram.py dist
+          else
+            echo "::warning::TELEGRAM_API_ID / TELEGRAM_API_HASH are not set: posting through the Bot API (50 MB per file)"
+            bash .github/scripts/telegram_post.sh dist
+          fi
