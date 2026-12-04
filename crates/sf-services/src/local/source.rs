@@ -95,4 +95,8 @@ impl StreamSource for LaneSource {
             _ => Box::pin(async {}),
         }
     }
+
+    fn signed_out_hint(&self) -> Option<String> {
+        self.youtube.as_ref().and_then(|youtube| youtube.signed_out_hint())
+    }
 }

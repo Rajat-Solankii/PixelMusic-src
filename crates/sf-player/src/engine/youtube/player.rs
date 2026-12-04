@@ -66,11 +66,15 @@ const POSITION_EVERY_MS: u64 = 500;
 const OUTPUT_PATIENCE: Duration = Duration::from_secs(30);
 /// The pause between two attempts to write to a lost output.
 const OUTPUT_RETRY: Duration = Duration::from_millis(750);
+/// How long a stream may take to open (first bytes, container probed, seeked) before the load fails.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 enum Input {
     Command(YtCommand),
     Opened { seq: u64, result: Result<Decoder, String> },
     Seeked { id: u64, decoder: Decoder, result: Result<u64, String> },
+    /// the load `seq` was given [`OPEN_TIMEOUT`] to open
+    OpenTimedOut { seq: u64 },
 }
 
 pub struct YtPlayer {
@@ -96,6 +100,28 @@ pub fn open_local(stream: &YtStream) -> Option<Result<Box<dyn MediaSource>, Stri
     let path = stream.url.strip_prefix(super::LOCAL_FILE_URL)?;
     let opened = std::fs::File::open(path).map_err(|error| format!("{path}: {error}"));
     Some(opened.map(|file| Box::new(file) as Box<dyn MediaSource>))
+}
+
+/// Linux without a sound card (WSL, where sound goes to WSLg's PulseAudio server; containers) but with a PulseAudio
+/// server (or PipeWire's): librespot's PulseAudio output. ALSA's "default" reaches such a server only through the
+/// pulse plugin, which keeps failing `snd_pcm_avail_delay` (I/O error 5) under the app's output, so the sound never
+/// gets through. With a real card nothing changes: the app's own output plays through ALSA as before.
+#[cfg(target_os = "linux")]
+fn pulse_without_sound_card() -> Option<librespot_playback::audio_backend::SinkBuilder> {
+    let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let no_card = cards.trim().is_empty() || cards.contains("no soundcards");
+    let socket = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|dir| std::path::Path::new(&dir).join("pulse/native"))
+        .is_some_and(|path| path.exists());
+    let server = std::env::var_os("PULSE_SERVER").is_some_and(|server| !server.is_empty()) || socket;
+    if !(no_card && server) {
+        return None;
+    }
+    let builder = librespot_playback::audio_backend::find(Some("pulseaudio".to_owned()));
+    if builder.is_some() {
+        log::info!("youtube output: no sound card; playing through PulseAudio");
+    }
+    builder
 }
 
 /// librespot's volume curve over a shared 0..=65535 value.
@@ -132,7 +158,19 @@ impl YtPlayer {
         let volume = Arc::new(AtomicU16::new(u16::MAX));
         let control = AudioControl::new(output.buffer_ms);
         let normalisation = Arc::new(AtomicU64::new(1f64.to_bits()));
-        let make_sink: SinkFactory = {
+        #[cfg(target_os = "linux")]
+        let pulse = pulse_without_sound_card();
+        #[cfg(not(target_os = "linux"))]
+        let pulse: Option<librespot_playback::audio_backend::SinkBuilder> = None;
+        let make_sink: SinkFactory = if let Some(builder) = pulse {
+            // straight to PulseAudio: the volume, EQ, normalisation and the level tap stay in the wrapper
+            let (tap, volume, control, normalisation) =
+                (tap.clone(), volume.clone(), control.clone(), normalisation.clone());
+            Box::new(move || {
+                let sink = builder(None, librespot_playback::config::AudioFormat::S16);
+                Box::new(Tapped::new(sink, control, tap, Box::new(MappedVolume(volume)), true, output.eq, normalisation))
+            })
+        } else {
             let (tap, volume, control, normalisation) =
                 (tap.clone(), volume.clone(), control.clone(), normalisation.clone());
             Box::new(move || {
@@ -299,6 +337,7 @@ impl Worker {
                 Some(Input::Command(YtCommand::Shutdown)) => break,
                 Some(Input::Command(command)) => self.command(command),
                 Some(Input::Opened { seq, result }) => self.opened(seq, result),
+                Some(Input::OpenTimedOut { seq }) => self.open_timed_out(seq),
                 Some(Input::Seeked { id, decoder, result }) => self.seeked(id, decoder, result),
                 None => self.pump(),
             }
@@ -385,7 +424,22 @@ impl Worker {
         });
         if let Err(error) = spawned {
             self.pending = None;
-            self.fail(format!("couldn't start a thread: {error}"));
+            return self.fail(format!("couldn't start a thread: {error}"));
+        }
+        // a stream whose first bytes never come (a stalled server) must not keep the song loading for ever
+        let loopback = self.loopback.clone();
+        let _ = std::thread::Builder::new().name("youtube-open-timer".into()).spawn(move || {
+            std::thread::sleep(OPEN_TIMEOUT);
+            let _ = loopback.send(Input::OpenTimedOut { seq });
+        });
+    }
+
+    /// The load `seq` is still opening after [`OPEN_TIMEOUT`]: it fails (the lane retries with a fresh stream, then
+    /// skips the song). A load that opened or was replaced meanwhile is left alone.
+    fn open_timed_out(&mut self, seq: u64) {
+        if self.pending.as_ref().is_some_and(|pending| pending.seq == seq) {
+            self.pending = None;
+            self.fail(mf_i18n::t("The song's audio didn't start in time"));
         }
     }
 

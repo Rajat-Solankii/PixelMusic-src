@@ -33,6 +33,8 @@ pub struct ClientPreset {
     pub device_make: Option<&'static str>,
     pub device_model: Option<&'static str>,
     pub android_sdk_version: Option<&'static str>,
+    /// an embedded player: the request says which page embeds it (`thirdParty.embedUrl`)
+    pub embedded: bool,
 }
 
 /// Browse, library, search, mutations and `next`.
@@ -47,6 +49,7 @@ pub const WEB_REMIX: ClientPreset = ClientPreset {
     device_make: None,
     device_model: None,
     android_sdk_version: None,
+    embedded: false,
 };
 
 /// Stream resolution with direct URLs and no PO token. It takes no browser cookies (`login_supported: false`).
@@ -61,12 +64,98 @@ pub const ANDROID_VR: ClientPreset = ClientPreset {
     device_make: Some("Oculus"),
     device_model: Some("Quest 3"),
     android_sdk_version: Some("32"),
+    embedded: false,
 };
 
 /// `ANDROID_VR` for a signed-in user, asked with `Login::Required`: the client refuses browser cookies (HTTP 400),
 /// so it goes without them (and without `onBehalfOfUser`, answered 401 without the cookie) but with the account's own
 /// visitor id: YouTube sees the account's device rather than a fresh anonymous one.
 pub const ANDROID_VR_USER: ClientPreset = ANDROID_VR;
+
+/// Older `ANDROID_VR` builds (the Android app's `ANDROID_VR_1_43_32` / `ANDROID_VR_NO_AUTH`): YouTube rates each
+/// client version on its own, so one that is bot-checked can leave the other let through. Direct URLs, no PO token.
+pub const ANDROID_VR_1_43: ClientPreset = ClientPreset {
+    version: "1.43.32",
+    user_agent: "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)",
+    ..ANDROID_VR
+};
+pub const ANDROID_VR_1_37: ClientPreset = ClientPreset {
+    version: "1.37",
+    user_agent: "com.google.android.apps.youtube.vr.oculus/1.37 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)",
+    ..ANDROID_VR
+};
+
+/// The iOS app (the Android app's `IOS`): anonymous, direct URLs, the last signed-out client tried.
+pub const IOS: ClientPreset = ClientPreset {
+    name: "IOS",
+    version: "19.29.1",
+    id: "5",
+    user_agent: "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
+    login_supported: false,
+    os_name: Some("iOS"),
+    os_version: Some("17.5.1.21F90"),
+    device_make: Some("Apple"),
+    device_model: Some("iPhone16,2"),
+    android_sdk_version: None,
+    embedded: false,
+};
+
+/// The Android app's signed-in fallbacks (`STREAM_FALLBACK_CLIENTS`): asked as the user (cookies, SAPISIDHASH) once
+/// the anonymous clients, `ANDROID_VR` for the user and the web player give nothing. The TV and embedded players
+/// send ciphered URLs (deciphered with the player script) and need no PO token; WEB_CREATOR goes like the web player.
+pub const TVHTML5: ClientPreset = ClientPreset {
+    name: "TVHTML5",
+    version: "7.20260114.00.00",
+    id: "7",
+    user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+    login_supported: true,
+    os_name: None,
+    os_version: None,
+    device_make: None,
+    device_model: None,
+    android_sdk_version: None,
+    embedded: false,
+};
+pub const WEB_CREATOR: ClientPreset = ClientPreset {
+    name: "WEB_CREATOR",
+    version: "1.20260114.00.00",
+    id: "62",
+    user_agent: USER_AGENT_WEB,
+    login_supported: true,
+    os_name: None,
+    os_version: None,
+    device_make: None,
+    device_model: None,
+    android_sdk_version: None,
+    embedded: false,
+};
+pub const TVHTML5_SIMPLY_EMBEDDED_PLAYER: ClientPreset = ClientPreset {
+    name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+    version: "2.0",
+    id: "85",
+    user_agent: "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+    login_supported: true,
+    os_name: None,
+    os_version: None,
+    device_make: None,
+    device_model: None,
+    android_sdk_version: None,
+    embedded: true,
+};
+/// The YouTube Music Android app: direct URLs, asked as the user.
+pub const ANDROID_MUSIC: ClientPreset = ClientPreset {
+    name: "ANDROID_MUSIC",
+    version: "7.27.52",
+    id: "21",
+    user_agent: "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
+    login_supported: true,
+    os_name: Some("Android"),
+    os_version: Some("15"),
+    device_make: Some("Google"),
+    device_model: Some("Pixel 9 Pro"),
+    android_sdk_version: Some("35"),
+    embedded: false,
+};
 
 /// Transcripts.
 pub const WEB: ClientPreset = ClientPreset {
@@ -80,6 +169,7 @@ pub const WEB: ClientPreset = ClientPreset {
     device_make: None,
     device_model: None,
     android_sdk_version: None,
+    embedded: false,
 };
 
 /// Whether a request is sent as the signed-in user.
@@ -216,6 +306,22 @@ impl InnerTube {
         fetched
     }
 
+    /// A fresh anonymous visitor id in place of the current one (the Android app's "rotated visitorData" retry):
+    /// a bot check is often tied to the visitor, and a new one is let through. True when the id changed. The
+    /// identity (account, PO tokens, caches) is left as it is.
+    pub(crate) async fn rotate_visitor(&self) -> bool {
+        let mut tried = self.visitor_tried.lock().await;
+        let generation = self.generation.load(Ordering::SeqCst);
+        let old = self.session().visitor_data.clone();
+        let Some(fresh) = self.fetch_visitor_data().await else { return false };
+        if Some(&fresh) == old.as_ref() || self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        self.session_mut().visitor_data = Some(fresh);
+        *tried = Some(generation);
+        true
+    }
+
     async fn fetch_visitor_data(&self) -> Option<String> {
         let response = self
             .http_client()
@@ -326,11 +432,15 @@ impl InnerTube {
         if let Some(id) = on_behalf_of {
             user["onBehalfOfUser"] = json!(id);
         }
-        json!({
+        let mut context = json!({
             "client": client,
             "request": { "internalExperimentFlags": [], "useSsl": true },
             "user": user,
-        })
+        });
+        if preset.embedded {
+            context["thirdParty"] = json!({ "embedUrl": "https://www.youtube.com/" });
+        }
+        context
     }
 
     /// `POST <endpoint>` with the request context added to `body`.

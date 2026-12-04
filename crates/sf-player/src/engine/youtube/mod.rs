@@ -160,6 +160,11 @@ pub trait StreamSource: Send + Sync {
     fn prefetch_track(&self, request: StreamRequest) -> BoxFuture<()> {
         self.prefetch(request.video_id)
     }
+    /// What a listener is told instead of YouTube's refusal ([`is_youtube_refusal`]) while nobody is signed in:
+    /// signing in is what gets the audio through. `None`: signed in, or not a YouTube source.
+    fn signed_out_hint(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The output settings the YouTube player opens its sink with.
@@ -217,6 +222,43 @@ pub fn saavn_id(uri: &str) -> Option<&str> {
 
 pub fn is_saavn_track(uri: &str) -> bool {
     saavn_id(uri).is_some()
+}
+
+/// A failure every song would get the same way: YouTube's bot check or sign-in wall (its reason comes in the
+/// app's language), or no connection. Skipping to the next song cannot help then, and each skip is one more burst
+/// of requests YouTube counts against the address, so playback stops with the message instead.
+pub fn is_blocking_failure(error: &str) -> bool {
+    is_bot_check(error)
+        || ["check your connection", "проверьте подключение", "verifique sua conexão"]
+            .iter()
+            .any(|phrase| error.to_lowercase().contains(phrase))
+}
+
+/// YouTube's bot check or sign-in wall, in the app's languages.
+pub fn is_bot_check(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "not a bot",
+        "not a robot",
+        "unusual traffic",
+        "sign in to confirm",
+        "что вы не бот",
+        "не робот",
+        "необычный трафик",
+        "não é um robô",
+        "não é um bot",
+        "tráfego incomum",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
+}
+
+/// YouTube refused the song's audio (a bot check, or a stream address that sent nothing): what a signed-out
+/// listener is shown [`StreamSource::signed_out_hint`] for instead.
+pub fn is_youtube_refusal(error: &str) -> bool {
+    is_bot_check(error)
+        || error == mf_i18n::t("YouTube didn't send this song's audio. Try again in a moment.")
+        || error == mf_i18n::t("YouTube didn't send this song's audio in time")
 }
 
 /// The bare id of any lane track URI (YouTube video, local file, JioSaavn song): a URI-only item's `track_id`.

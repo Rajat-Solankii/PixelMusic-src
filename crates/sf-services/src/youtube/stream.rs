@@ -1,8 +1,9 @@
 //! Stream resolution (`StreamResolver.kt`): `POST player` for a video, then the best `audio/mp4` format (AAC, itag
 //! 140 usually; symphonia has no Opus decoder).
 //!
-//! Tier 1 is `ANDROID_VR`, anonymous (the anonymous visitor id, never the account's) and without a PO token:
-//! direct URLs when it works. After `LOGIN_REQUIRED` or a bot check it rests for [`COOLDOWN`], twice as long after
+//! Tier 1 is the signed-out clients (the anonymous visitor id, never the account's) without a PO token: every
+//! `ANDROID_VR` build, then iOS, as the Android app's `STREAM_FALLBACK_CLIENTS` does; a bot check first gets a fresh
+//! visitor id and the same client again (`anonymous_stage`). Direct URLs when it works. After `LOGIN_REQUIRED` or a bot check it rests for [`COOLDOWN`], twice as long after
 //! each bot check in a row (up to [`MAX_REST_DOUBLINGS`] times: an address YouTube distrusts stays distrusted for
 //! hours, and each try costs a song a round trip). With an account,
 //! the same client is then asked for the user (`ANDROID_VR_USER`: the account's visitor id and `onBehalfOfUser`;
@@ -27,7 +28,10 @@ use serde_json::{Value, json};
 use sf_player::engine::youtube::{StreamSource, YtStream};
 
 use super::cipher::Cipher;
-use super::client::{ANDROID_VR, ANDROID_VR_USER, ClientPreset, InnerTube, Login, WEB_REMIX};
+use super::client::{
+    ANDROID_MUSIC, ANDROID_VR, ANDROID_VR_1_37, ANDROID_VR_1_43, ANDROID_VR_USER, ClientPreset, IOS, InnerTube, Login,
+    TVHTML5, TVHTML5_SIMPLY_EMBEDDED_PLAYER, WEB_CREATOR, WEB_REMIX,
+};
 use super::jsworker::JsWorker;
 use super::potoken::PoTokens;
 use super::{Result, YouTubeError, YouTubeService};
@@ -74,6 +78,170 @@ struct Tiers {
     android_vr_user_strikes: u32,
     web_failures: u32,
     web_until: Option<Instant>,
+    /// when the anonymous visitor id was last replaced after a bot check
+    visitor_rotated: Option<Instant>,
+    /// each fallback client ("ANDROID_VR 1.43.32", "TVHTML5 …") on its own: until when it rests after a bot check or
+    /// a refused request, and its strikes in a row; a client that answers starts over
+    clients: HashMap<String, (Instant, u32, String)>,
+}
+
+fn client_key(preset: &ClientPreset) -> String {
+    format!("{} {}", preset.name, preset.version)
+}
+
+impl Streams {
+    /// While the client rests: the reason it was refused with ("" for a failed request).
+    fn client_resting(&self, preset: &ClientPreset) -> Option<String> {
+        lock(&self.tiers)
+            .clients
+            .get(&client_key(preset))
+            .filter(|(until, _, _)| Instant::now() < *until)
+            .map(|(_, _, reason)| reason.clone())
+    }
+
+    /// Rest one fallback client (longer after each strike in a row), remembering why.
+    fn rest_client(&self, preset: &ClientPreset, reason: &str) {
+        let mut tiers = lock(&self.tiers);
+        let entry = tiers.clients.entry(client_key(preset)).or_insert((Instant::now(), 0, String::new()));
+        entry.1 += 1;
+        entry.0 = Instant::now() + rest_after(entry.1);
+        entry.2 = reason.to_owned();
+        log::info!("youtube streams: {} rests for {:?}", client_key(preset), rest_after(entry.1));
+    }
+
+    fn client_answered(&self, preset: &ClientPreset) {
+        lock(&self.tiers).clients.remove(&client_key(preset));
+    }
+}
+
+/// The signed-out clients in the order they are asked (the Android app's `STREAM_FALLBACK_CLIENTS` without the
+/// ones that need an account): every `ANDROID_VR` build, then iOS. All give direct URLs without a PO token.
+const ANONYMOUS_CLIENTS: [&ClientPreset; 4] = [&ANDROID_VR, &ANDROID_VR_1_43, &ANDROID_VR_1_37, &IOS];
+/// A bot check replaces the anonymous visitor id at most this often (each replacement is one more request).
+const VISITOR_ROTATION_GAP: Duration = Duration::from_secs(120);
+
+/// A signed-in fallback client and how it is asked.
+struct SignedInClient {
+    preset: &'static ClientPreset,
+    /// ciphered URLs (through the player script); false: direct URLs
+    ciphered: bool,
+    /// a PO token goes with the request (the web clients)
+    with_token: bool,
+}
+
+const SIGNED_IN_CLIENTS: [SignedInClient; 4] = [
+    SignedInClient { preset: &TVHTML5, ciphered: true, with_token: false },
+    SignedInClient { preset: &WEB_CREATOR, ciphered: true, with_token: true },
+    SignedInClient { preset: &ANDROID_MUSIC, ciphered: false, with_token: false },
+    SignedInClient { preset: &TVHTML5_SIMPLY_EMBEDDED_PLAYER, ciphered: true, with_token: false },
+];
+
+/// The signed-in fallback clients in turn, as the user. A client that is bot-checked or refused outright (HTTP 4xx,
+/// a failed script or token) rests on its own; a song's own refusal is kept in `last_error` and the next client
+/// is asked.
+async fn signed_in_stage(
+    client: &InnerTube,
+    streams: &Streams,
+    clients: &[SignedInClient],
+    video_id: &str,
+    data_saver: bool,
+    last_error: &mut Option<YouTubeError>,
+) -> Option<YtStream> {
+    for entry in clients {
+        let preset = entry.preset;
+        if streams.client_resting(preset).is_some() {
+            continue;
+        }
+        let result = if entry.ciphered {
+            ciphered_request(client, streams, preset, entry.with_token, video_id, data_saver, Login::Required).await
+        } else {
+            vr_request(client, preset, Login::Required, video_id, data_saver)
+                .await
+                .map_err(|(error, bot_check)| WebError::Refused(error, bot_check.is_some()))
+        };
+        match result {
+            Ok(stream) => {
+                streams.client_answered(preset);
+                log::info!("youtube streams: {video_id}: plays through {} (signed in)", preset.name);
+                return Some(stream);
+            }
+            Err(WebError::Refused(error, bot_check)) => {
+                if bot_check || matches!(error, YouTubeError::Http(400..=499) | YouTubeError::SessionExpired) {
+                    streams.rest_client(preset, &error.to_string());
+                }
+                if last_error.is_none() || matches!(error, YouTubeError::Unplayable(ref reason) if !reason.is_empty()) {
+                    *last_error = Some(error);
+                }
+            }
+            Err(WebError::Failed(error)) => {
+                streams.rest_client(preset, "");
+                last_error.get_or_insert(error);
+            }
+        }
+    }
+    None
+}
+
+/// The signed-out stage: each anonymous client in turn; a bot check first gets a fresh visitor id and the same
+/// client again (the Android app's rotated-visitorData retry). The bot check's reason comes back only when every
+/// client was bot-checked (the stage then rests); a client refusing otherwise just hands over to the next one.
+async fn anonymous_stage(
+    client: &InnerTube,
+    streams: &Streams,
+    video_id: &str,
+    data_saver: bool,
+) -> std::result::Result<YtStream, (YouTubeError, Option<String>)> {
+    let mut last_error = None;
+    let mut bot_check = None;
+    let mut all_bot_checked = true;
+    let mut rotated = false;
+    for preset in ANONYMOUS_CLIENTS {
+        // a resting client was bot-checked: its reason still stands for this song
+        if let Some(reason) = streams.client_resting(preset) {
+            if !reason.is_empty() && last_error.is_none() {
+                last_error = Some(YouTubeError::Unplayable(reason.clone()));
+                bot_check = Some(reason);
+            }
+            continue;
+        }
+        loop {
+            match vr_request(client, preset, Login::Never, video_id, data_saver).await {
+                Ok(stream) => {
+                    streams.client_answered(preset);
+                    return Ok(stream);
+                }
+                Err((error, Some(reason))) => {
+                    let may_rotate = !rotated && {
+                        let mut tiers = lock(&streams.tiers);
+                        let due = tiers.visitor_rotated.is_none_or(|at| at.elapsed() >= VISITOR_ROTATION_GAP);
+                        if due {
+                            tiers.visitor_rotated = Some(Instant::now());
+                        }
+                        due
+                    };
+                    if may_rotate && client.rotate_visitor().await {
+                        rotated = true;
+                        log::info!("youtube streams: {video_id}: {} bot-checked; asking again with a new visitor id", preset.name);
+                        continue;
+                    }
+                    // this client is distrusted for now; the next songs skip it
+                    streams.rest_client(preset, &reason);
+                    bot_check = Some(reason);
+                    last_error = Some(error);
+                }
+                Err((error, None)) => {
+                    all_bot_checked = false;
+                    // a song's own reason says more than a failed request
+                    if last_error.is_none() || matches!(error, YouTubeError::Unplayable(ref reason) if !reason.is_empty()) {
+                        last_error = Some(error);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    let error = last_error.unwrap_or_else(|| YouTubeError::Unplayable(String::new()));
+    Err((error, bot_check.filter(|_| all_bot_checked)))
 }
 
 /// The resolver's state, shared with the futures it hands out.
@@ -352,13 +520,13 @@ async fn vr_request(
                 log_refusal(preset, video_id, &refusal, &response);
                 let bot_check = refusal.is_bot_check().then(|| refusal.reason.clone());
                 if bot_check.is_some() {
-                    log::info!("youtube streams: ANDROID_VR ({who}) refused ({}), resting", refusal.status);
+                    log::info!("youtube streams: {} {} ({who}) bot-checked ({})", preset.name, preset.version, refusal.status);
                 }
                 Err((refusal.into_error(), bot_check))
             }
         },
         Err(error) => {
-            log::debug!("youtube streams: {video_id}: ANDROID_VR ({who}) request failed: {error:?}");
+            log::debug!("youtube streams: {video_id}: {} {} ({who}) request failed: {error:?}", preset.name, preset.version);
             Err((error, None))
         }
     }
@@ -424,7 +592,7 @@ async fn fetch(client: Arc<InnerTube>, streams: Arc<Streams>, video_id: String) 
         resting
     };
     if !vr_resting {
-        match vr_request(&client, &ANDROID_VR, Login::Never, &video_id, data_saver).await {
+        match anonymous_stage(&client, &streams, &video_id, data_saver).await {
             Ok(stream) => {
                 lock(&streams.tiers).android_vr_strikes = 0;
                 return Ok(stream);
@@ -484,6 +652,14 @@ async fn fetch(client: Arc<InnerTube>, streams: Arc<Streams>, video_id: String) 
         }
     }
 
+    // the Android app's signed-in fallbacks, after the web player (its tested route): the TV app, YouTube Studio's
+    // player, the YouTube Music app, the embedded TV player
+    if client.signed_in()
+        && let Some(stream) = signed_in_stage(&client, &streams, &SIGNED_IN_CLIENTS, &video_id, data_saver, &mut last_error).await
+    {
+        return Ok(stream);
+    }
+
     // nothing else answered: the tiers skipped for this song are still better than an error
     if skip_vr {
         let resting = lock(&streams.tiers).android_vr_until.is_some_and(|until| Instant::now() < until);
@@ -528,6 +704,21 @@ async fn web_tier(
     data_saver: bool,
     login: Login,
 ) -> std::result::Result<YtStream, WebError> {
+    ciphered_request(client, streams, &WEB_REMIX, true, video_id, data_saver, login).await
+}
+
+/// One player request of a client whose URLs are ciphered (the web player, TV and embedded players): the player
+/// script's `signatureTimestamp`, a PO token when `with_token` (the web clients), then the chosen format's signature
+/// and `n` through the player's own code.
+async fn ciphered_request(
+    client: &InnerTube,
+    streams: &Streams,
+    preset: &ClientPreset,
+    with_token: bool,
+    video_id: &str,
+    data_saver: bool,
+    login: Login,
+) -> std::result::Result<YtStream, WebError> {
     let failed = |what: &'static str| {
         move |error: String| {
             log::info!("youtube streams: {video_id}: {what} failed: {error}");
@@ -537,7 +728,7 @@ async fn web_tier(
     let script = streams.cipher.load(client).await.map_err(failed("the player script"))?;
     let sts = script.sts;
     let key = script.botguard_key.as_deref();
-    let token = streams.tokens.token(client, key, video_id).await.map_err(failed("the PO token"))?;
+    let token = if with_token { streams.tokens.token(client, key, video_id).await.map_err(failed("the PO token"))? } else { None };
     let mut body = json!({
         "videoId": video_id,
         "playbackContext": { "contentPlaybackContext": { "signatureTimestamp": sts } },
@@ -545,12 +736,12 @@ async fn web_tier(
     if let Some(token) = &token {
         body["serviceIntegrityDimensions"] = json!({ "poToken": token });
     }
-    let response = client.post(&WEB_REMIX, "player", body, login).await.map_err(|error| {
-        log::debug!("youtube streams: {video_id}: WEB_REMIX request failed: {error:?}");
+    let response = client.post(preset, "player", body, login).await.map_err(|error| {
+        log::debug!("youtube streams: {video_id}: {} request failed: {error:?}", preset.name);
         WebError::Failed(error)
     })?;
-    let (mut stream, cipher) = choose(&response, &WEB_REMIX, data_saver, true).map_err(|refusal| {
-        log_refusal(&WEB_REMIX, video_id, &refusal, &response);
+    let (mut stream, cipher) = choose(&response, preset, data_saver, true).map_err(|refusal| {
+        log_refusal(preset, video_id, &refusal, &response);
         let bot_check = refusal.is_bot_check();
         WebError::Refused(refusal.into_error(), bot_check)
     })?;
@@ -561,10 +752,13 @@ async fn web_tier(
             url.push_str("&pot=");
             url.push_str(token);
         }
-        None => log::info!("youtube streams: {video_id}: no PO token; the stream may stop after the first megabyte"),
+        None if with_token => {
+            log::info!("youtube streams: {video_id}: no PO token; the stream may stop after the first megabyte")
+        }
+        None => {}
     }
     stream.url = url;
-    log::debug!("youtube streams: {video_id}: web stream itag {} (as the user: {})", stream.itag, login != Login::Never);
+    log::debug!("youtube streams: {video_id}: {} stream itag {} (as the user: {})", preset.name, stream.itag, login != Login::Never);
     Ok(with_id(stream, video_id))
 }
 
@@ -704,6 +898,12 @@ impl StreamSource for YouTubeService {
 
     fn invalidate(&self, video_id: &str) {
         self.invalidate_stream(video_id);
+    }
+
+    fn signed_out_hint(&self) -> Option<String> {
+        (!self.client.signed_in()).then(|| {
+            mf_i18n::t("YouTube is limiting playback for signed-out listeners. Sign in to YouTube Music (Settings → Accounts) to keep listening.")
+        })
     }
 }
 

@@ -476,7 +476,8 @@ async fn a_bot_check_rests_the_anonymous_tier() {
     assert!(matches!(&error, YouTubeError::Unplayable(reason) if reason.contains("not a robot")), "{error:?}");
     let again = service.resolve_stream("abc").await.unwrap_err();
     assert_eq!(again, error, "while it rests, the bot check is still the reason");
-    assert_eq!(player_requests(&server).len(), 1, "ANDROID_VR rests and nobody is signed in");
+    // every signed-out client (three ANDROID_VR builds, iOS) was bot-checked once; all rest
+    assert_eq!(player_requests(&server).len(), 4, "the signed-out clients rest and nobody is signed in");
 }
 
 // ---- the web tier: player script, BotGuard, PO token ----
@@ -613,21 +614,26 @@ async fn the_signed_in_web_tier_follows_a_refusal() {
     let stream = service.resolve_stream("fJ9rUzIMcZQ").await.expect("stream");
     assert_eq!(stream.source, "WEB_REMIX");
     let requests = player_requests(&server);
-    assert_eq!(requests.len(), 3);
+    // the four signed-out clients (three ANDROID_VR builds, iOS), ANDROID_VR for the user, then the web player
+    assert_eq!(requests.len(), 6);
     let visitor = |request: &Request| request.body["context"]["client"]["visitorData"].as_str().map(str::to_owned);
-    assert_eq!((client_name(&requests[0]), requests[0].header("cookie")), ("ANDROID_VR", None));
-    assert_ne!(visitor(&requests[0]), account().visitor_data, "the anonymous request never carries the account's id");
-    assert_eq!((client_name(&requests[1]), requests[1].header("cookie")), ("ANDROID_VR", None), "ANDROID_VR takes no cookies");
-    assert_eq!(visitor(&requests[1]), account().visitor_data, "then ANDROID_VR with the account's visitor id");
-    assert!(requests[1].body["context"]["user"].get("onBehalfOfUser").is_none());
-    assert!(requests[2].header("cookie").is_some(), "WEB_REMIX goes as the user");
-    assert_eq!(requests[2].body["context"]["user"]["onBehalfOfUser"], "11223344556677889900");
-    assert!(requests[2].body["serviceIntegrityDimensions"]["poToken"].is_string());
-    // an age wall does not rest ANDROID_VR
+    for anonymous in &requests[..4] {
+        assert_eq!(anonymous.header("cookie"), None);
+        assert_ne!(visitor(anonymous), account().visitor_data, "the anonymous requests never carry the account's id");
+    }
+    assert_eq!(client_name(&requests[0]), "ANDROID_VR");
+    assert_eq!(client_name(&requests[3]), "IOS");
+    assert_eq!((client_name(&requests[4]), requests[4].header("cookie")), ("ANDROID_VR", None), "ANDROID_VR takes no cookies");
+    assert_eq!(visitor(&requests[4]), account().visitor_data, "then ANDROID_VR with the account's visitor id");
+    assert!(requests[4].body["context"]["user"].get("onBehalfOfUser").is_none());
+    assert!(requests[5].header("cookie").is_some(), "WEB_REMIX goes as the user");
+    assert_eq!(requests[5].body["context"]["user"]["onBehalfOfUser"], "11223344556677889900");
+    assert!(requests[5].body["serviceIntegrityDimensions"]["poToken"].is_string());
+    // an age wall does not rest the signed-out clients
     service.invalidate_stream("fJ9rUzIMcZQ");
     service.resolve_stream("fJ9rUzIMcZQ").await.expect("stream");
-    assert_eq!(client_name(&player_requests(&server)[3]), "ANDROID_VR");
-    assert_eq!(player_requests(&server).len(), 6);
+    assert_eq!(client_name(&player_requests(&server)[6]), "ANDROID_VR");
+    assert_eq!(player_requests(&server).len(), 12);
 }
 
 /// A server where ANDROID_VR answers `user` to requests with the account's visitor id and a bot check to the rest;
@@ -689,7 +695,7 @@ async fn a_bot_check_or_a_refused_request_rests_the_accounts_tier_too() {
             assert!(matches!(&error, YouTubeError::Unplayable(reason) if reason.contains("not a robot")), "{answer}: {error:?}");
         }
         let vr = player_requests(&server).into_iter().filter(|request| client_name(request) == "ANDROID_VR").count();
-        assert_eq!(vr, 2, "{answer}: one anonymous and one request for the user, then both rest");
+        assert_eq!(vr, 4, "{answer}: three anonymous ANDROID_VR builds and one request for the user, then all rest");
     }
 }
 
@@ -808,7 +814,38 @@ async fn a_resting_bot_check_outranks_a_web_refusal() {
         assert!(matches!(&error, YouTubeError::Unplayable(reason) if reason.contains("not a robot")), "{error:?}");
     }
     let clients: Vec<String> = player_requests(&server).iter().map(|request| client_name(request).to_owned()).collect();
-    assert_eq!(clients, ["ANDROID_VR", "WEB_REMIX", "WEB_REMIX", "WEB_REMIX"], "ANDROID_VR rests; refusals do not rest the web tier");
+    // the ANDROID_VR builds rest after their bot checks; iOS (no stream: the song's refusal) and the web tier do not
+    assert_eq!(
+        clients,
+        ["ANDROID_VR", "ANDROID_VR", "ANDROID_VR", "IOS", "WEB_REMIX", "IOS", "WEB_REMIX", "IOS", "WEB_REMIX"],
+        "ANDROID_VR rests; refusals do not rest the web tier"
+    );
+}
+
+#[tokio::test]
+async fn a_signed_in_song_falls_back_to_the_android_music_client() {
+    // every other client is bot-checked and the player script is gone (web, TV and Studio players fail): the
+    // YouTube Music app, asked as the user, still answers
+    let base = Arc::new(Mutex::new(String::new()));
+    let shared = base.clone();
+    let server = MockServer::start(move |request, _| {
+        if request.target == PLAYER_PATH {
+            return (404, Value::String(String::new()));
+        }
+        if client_name(request) == "ANDROID_MUSIC" {
+            (200, player_response(&shared.lock().unwrap()))
+        } else {
+            (200, fixture("error_responses.json")["bot_challenge_login_required"].clone())
+        }
+    })
+    .await;
+    *base.lock().unwrap() = server.base.clone();
+    let service = server.service();
+    service.set_account(Some(account()));
+    let stream = service.resolve_stream("fJ9rUzIMcZQ").await.expect("stream");
+    assert_eq!(stream.source, "ANDROID_MUSIC");
+    let music = player_requests(&server).into_iter().find(|request| client_name(request) == "ANDROID_MUSIC").expect("asked");
+    assert!(music.header("cookie").is_some(), "asked as the user");
 }
 
 #[tokio::test]
@@ -829,7 +866,8 @@ async fn the_web_tier_rests_after_two_technical_failures() {
         assert_eq!(error, YouTubeError::Unplayable("Sign in to confirm your age".into()));
     }
     assert_eq!(count(&server, PLAYER_PATH), 2, "the third resolve skipped the resting web tier");
-    assert_eq!(player_requests(&server).len(), 3, "ANDROID_VR was asked every time");
+    // an age wall is the song's own refusal: every signed-out client is asked each time, none rests
+    assert_eq!(player_requests(&server).len(), 12, "the signed-out clients were asked every time");
 }
 
 #[tokio::test]

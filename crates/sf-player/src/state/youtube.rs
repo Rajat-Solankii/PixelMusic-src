@@ -19,6 +19,12 @@ const FIRST_UID: u64 = 1 << 48;
 /// How many times a failed load is resolved again. The resolver skips the tiers refused for the song, so the
 /// retries walk anonymous ANDROID_VR → the account's → the web player, which is asked again after that.
 pub(crate) const MAX_RETRIES: u8 = 4;
+/// A song that cannot be played at all is skipped (the queue goes on), but only this many in a row: when every
+/// song fails (no network), playback stops instead of running through the whole queue.
+pub(crate) const MAX_FAILED_SKIPS: usize = 5;
+/// Songs ahead of the playing one whose streams are found in advance (Monochrome / JioSaavn / YouTube), so they
+/// start at once.
+pub(crate) const PREPARE_AHEAD: usize = 3;
 /// Autoplay keeps at least this many songs ahead of the playing one (it asks for more below it).
 pub(crate) const AUTOPLAY_AHEAD: usize = 10;
 
@@ -87,6 +93,8 @@ pub(crate) struct YtLane {
     retried: u8,
     /// the player has played this load (history started)
     started: bool,
+    /// songs skipped in a row because they could not be played; any song that plays resets it
+    failed_skips: usize,
     played: Duration,
     played_since: Option<Instant>,
 
@@ -118,6 +126,7 @@ impl Default for YtLane {
             error: String::new(),
             retried: 0,
             started: false,
+            failed_skips: 0,
             played: Duration::ZERO,
             played_since: None,
             effects: Vec::new(),
@@ -702,6 +711,26 @@ impl YtLane {
         self.manual.clear();
     }
 
+    /// "Remove from queue": the row `uid` leaves "Playing next" or the rest of the context (it is skipped, the
+    /// list itself is kept). The playing song can't leave from under the listener: for it, the next one plays.
+    /// False when no such row is queued.
+    pub fn remove_row(&mut self, uid: u64) -> bool {
+        if self.current.as_ref().is_some_and(|current| current.entry.uid == uid) {
+            self.next();
+            return true;
+        }
+        if let Some(at) = self.manual.iter().position(|entry| entry.uid == uid) {
+            self.manual.remove(at);
+            return true;
+        }
+        let from = self.pos + 1;
+        let Some(offset) = self.order.iter().skip(from).position(|&index| self.items[index].uid == uid) else {
+            return false;
+        };
+        self.order.remove(from + offset);
+        true
+    }
+
     /// "Clear player": the song stops and is forgotten with everything after it; the player shows nothing
     /// playing and the next start restores nothing. The lane keeps transport (Play then says to choose a song).
     pub fn clear(&mut self) {
@@ -750,11 +779,11 @@ impl YtLane {
                     play: self.playing,
                 }));
                 self.stream = Some(stream);
-                if let Some(next) = self.peek_next() {
-                    self.effects.push(YtEffect::Prefetch(next));
+                for upcoming in self.peek_upcoming(PREPARE_AHEAD) {
+                    self.effects.push(YtEffect::Prefetch(upcoming));
                 }
             }
-            Err(error) => self.failed(error),
+            Err(error) => self.unplayable(error),
         }
     }
 
@@ -796,19 +825,19 @@ impl YtLane {
         }
     }
 
-    fn peek_next(&self) -> Option<StreamRequest> {
-        let entry = match self.manual.first() {
-            Some(entry) => entry,
-            None => {
-                let index = match self.order.get(self.pos + 1) {
-                    Some(&index) => index,
-                    None if self.repeat == Repeat::All && !self.shuffle => *self.order.first()?,
-                    None => return None,
-                };
-                &self.items[index]
-            }
-        };
-        lane_id(&entry.track.uri).map(|_| StreamRequest::from_track(&entry.track))
+    /// The next `count` songs in play order ("Playing next" first, then the context, wrapping with repeat all
+    /// when the order is fixed), as stream requests to prepare.
+    fn peek_upcoming(&self, count: usize) -> Vec<StreamRequest> {
+        let context = self.order.iter().skip(self.pos + 1).chain(
+            (self.repeat == Repeat::All && !self.shuffle).then_some(self.order.iter()).into_iter().flatten(),
+        );
+        self.manual
+            .iter()
+            .chain(context.filter_map(|&index| self.items.get(index)))
+            .filter(|entry| lane_id(&entry.track.uri).is_some())
+            .take(count)
+            .map(|entry| StreamRequest::from_track(&entry.track))
+            .collect()
     }
 
     /// What the player reports about load `seq`.
@@ -821,6 +850,7 @@ impl YtLane {
             YtEvent::Playing { position_ms } => {
                 self.loading = false;
                 self.playing = true;
+                self.failed_skips = 0;
                 self.position_ms = position_ms;
                 self.position_at = Some(Instant::now());
                 if self.played_since.is_none() {
@@ -885,10 +915,36 @@ impl YtLane {
                     request.video_id = video;
                     self.effects.push(YtEffect::Resolve { seq: self.seq, request });
                 } else {
-                    self.failed(error);
+                    self.unplayable(error);
                 }
             }
         }
+    }
+
+    /// The song's stream could not be had or played, retries spent (YouTube sent no audio, the song is unavailable,
+    /// the stream broke and could not be resumed): it is skipped and the queue plays on. Too many skips in a row (no
+    /// network) stop playback instead.
+    fn unplayable(&mut self, error: String) {
+        let queued = self.manual.len() + self.items.len();
+        let skip = self.playing
+            && !crate::engine::youtube::is_blocking_failure(&error)
+            && self.has_next()
+            && self.failed_skips < MAX_FAILED_SKIPS.min(queued.max(1));
+        if !skip {
+            self.failed_skips = 0;
+            return self.failed(error);
+        }
+        let title = self.current.as_ref().map(|current| current.entry.track.title.clone()).unwrap_or_default();
+        tracing::warn!("youtube: skipping unplayable song {title:?}: {error}");
+        self.failed_skips += 1;
+        self.advance(false);
+    }
+
+    /// Something to play after the current song ("Playing next", the context, or a repeat-all wrap).
+    fn has_next(&self) -> bool {
+        !self.manual.is_empty()
+            || self.pos + 1 < self.order.len()
+            || (self.repeat == Repeat::All && !self.order.is_empty())
     }
 
     fn failed(&mut self, error: String) {
@@ -1213,9 +1269,42 @@ mod tests {
             assert!(lane.error().is_empty());
         }
         lane.event(lane.seq(), YtEvent::Error("403 again".into()));
+        // retries spent mid-song: the queue goes on with the next song
+        assert_eq!(lane.track().map(|track| track.track_id.as_str()), Some("b"));
+        assert!(lane.playing() && lane.error().is_empty());
+        let effects = lane.take_effects();
+        assert_eq!(resolves(&effects).len(), 1);
+        assert!(!effects.contains(&YtEffect::Invalidate("b".into())));
+    }
+
+    #[test]
+    fn the_last_song_failing_stops_with_its_error() {
+        let mut lane = started(&["a"], 0);
+        for _ in 0..MAX_RETRIES {
+            lane.event(lane.seq(), YtEvent::Error("403".into()));
+            let retry = resolves(&lane.take_effects());
+            lane.resolved(retry[0].0, Box::new(Ok(stream("a"))));
+        }
+        lane.event(lane.seq(), YtEvent::Error("403 again".into()));
         assert_eq!(lane.error(), "403 again");
         assert!(!lane.playing() && !lane.loading());
-        assert!(resolves(&lane.take_effects()).is_empty());
+    }
+
+    #[test]
+    fn the_next_three_songs_are_prepared() {
+        let mut lane = YtLane::default();
+        lane.play_items(["a", "b", "c", "d", "e"].iter().map(|id| yt(id)).collect(), 0, PlayContext::new("playlist"));
+        lane.take_effects();
+        lane.resolved(lane.seq(), Box::new(Ok(stream("a"))));
+        let prepared: Vec<String> = lane
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                YtEffect::Prefetch(request) => Some(request.video_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prepared, ["b", "c", "d"]);
     }
 
     #[test]
@@ -1246,6 +1335,89 @@ mod tests {
         lane.resolved(lane.seq(), Box::new(Err("This song can't be played.".into())));
         assert_eq!(lane.error(), "This song can't be played.");
         assert!(!lane.playing() && !lane.loading());
+    }
+
+    #[test]
+    fn a_song_that_cannot_be_played_is_skipped_and_the_queue_goes_on() {
+        let mut lane = YtLane::default();
+        lane.play_items(vec![yt("a"), yt("b")], 0, PlayContext::new("playlist"));
+        lane.take_effects();
+        lane.resolved(lane.seq(), Box::new(Err("This song can't be played.".into())));
+        assert_eq!(lane.track().map(|track| track.track_id.as_str()), Some("b"));
+        assert!(lane.playing() && lane.loading() && lane.error().is_empty());
+        assert_eq!(resolves(&lane.take_effects()).len(), 1, "the next song is asked for");
+    }
+
+    #[test]
+    fn a_failure_after_the_retries_at_the_start_skips_too() {
+        let mut lane = started(&["a", "b"], 0);
+        for _ in 0..MAX_RETRIES {
+            lane.event(lane.seq(), YtEvent::Error("403".into()));
+            let retry = resolves(&lane.take_effects());
+            lane.resolved(retry[0].0, Box::new(Ok(stream("a"))));
+        }
+        lane.event(lane.seq(), YtEvent::Error("403 again".into()));
+        assert_eq!(lane.track().map(|track| track.track_id.as_str()), Some("b"));
+        assert!(lane.playing());
+    }
+
+    #[test]
+    fn skipping_unplayable_songs_stops_after_a_few_in_a_row() {
+        let ids: Vec<String> = (0..20).map(|i| format!("t{i}")).collect();
+        let mut lane = YtLane::default();
+        lane.play_items(ids.iter().map(|id| yt(id)).collect(), 0, PlayContext::new("playlist"));
+        for _ in 0..MAX_FAILED_SKIPS {
+            lane.resolved(lane.seq(), Box::new(Err("offline".into())));
+            assert!(lane.playing() && lane.error().is_empty());
+        }
+        lane.resolved(lane.seq(), Box::new(Err("offline".into())));
+        assert_eq!(lane.error(), "offline");
+        assert!(!lane.playing() && !lane.loading());
+        assert_eq!(lane.track().map(|track| track.track_id.clone()), Some(format!("t{MAX_FAILED_SKIPS}")));
+    }
+
+    #[test]
+    fn a_bot_check_stops_playback_instead_of_skipping() {
+        let mut lane = YtLane::default();
+        lane.play_items(vec![yt("a"), yt("b"), yt("c")], 0, PlayContext::new("playlist"));
+        lane.take_effects();
+        lane.resolved(lane.seq(), Box::new(Err("Sign in to confirm you’re not a bot".into())));
+        assert_eq!(lane.track().map(|track| track.track_id.as_str()), Some("a"), "every song would be refused");
+        assert!(!lane.playing() && !lane.loading());
+        assert_eq!(lane.error(), "Sign in to confirm you’re not a bot");
+        assert!(resolves(&lane.take_effects()).is_empty(), "no burst of requests for the next songs");
+    }
+
+    #[test]
+    fn a_song_that_plays_resets_the_skip_count() {
+        let ids: Vec<String> = (0..20).map(|i| format!("t{i}")).collect();
+        let mut lane = YtLane::default();
+        lane.play_items(ids.iter().map(|id| yt(id)).collect(), 0, PlayContext::new("playlist"));
+        for _ in 0..MAX_FAILED_SKIPS {
+            lane.resolved(lane.seq(), Box::new(Err("gone".into())));
+        }
+        lane.resolved(lane.seq(), Box::new(Ok(stream("x"))));
+        lane.event(lane.seq(), YtEvent::Playing { position_ms: 0 });
+        lane.next();
+        lane.resolved(lane.seq(), Box::new(Err("gone".into())));
+        assert!(lane.playing() && lane.error().is_empty(), "skipped again: the count started over");
+    }
+
+    #[test]
+    fn a_row_leaves_the_queue_by_its_uid() {
+        let mut lane = started(&["a", "b", "c", "d"], 0);
+        lane.add(vec![yt("q")]);
+        lane.take_effects();
+        let uid_of = |lane: &YtLane, id: &str| lane.rows().iter().find(|row| row.track.track_id == id).map(|row| row.uid).unwrap();
+        // from "Playing next", then from the rest of the context
+        assert!(lane.remove_row(uid_of(&lane, "q")));
+        assert!(lane.remove_row(uid_of(&lane, "c")));
+        let left: Vec<String> = lane.rows().iter().map(|row| row.track.track_id.clone()).collect();
+        assert_eq!(left, ["a", "b", "d"]);
+        // the playing song: the next one plays instead
+        assert!(lane.remove_row(uid_of(&lane, "a")));
+        assert_eq!(lane.track().map(|track| track.track_id.as_str()), Some("b"));
+        assert!(!lane.remove_row(123_456), "no such row");
     }
 
     #[test]

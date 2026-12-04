@@ -255,6 +255,12 @@ impl PlayerHandle {
         self.send(Command::MoveContext { from, to });
     }
 
+    /// "Remove from queue": the row `uid` (Playing next or the rest of the context); the playing row skips to the next.
+    /// Only the YouTube lane can; elsewhere it's ignored.
+    pub fn remove_queue_row(&self, uid: u64) {
+        self.send(Command::RemoveQueueRow(uid));
+    }
+
     /// «Очистить» — только ручные строки (п. 7).
     pub fn clear_manual_queue(&self) {
         self.send(Command::ClearManualQueue);

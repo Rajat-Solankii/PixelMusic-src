@@ -25,6 +25,9 @@ const FRAME: Duration = Duration::from_millis(250);
 /// «Дыхание» обложки — ~30 Гц.
 const LEVEL_FRAME: Duration = Duration::from_millis(33);
 const IDLE: Duration = Duration::from_secs(5);
+/// The longest a song's stream is looked for (every source and tier together) before the song counts as
+/// unplayable and is skipped.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(25);
 /// Шаг позиции в снимке во время игры, мс.
 const POSITION_STEP_MS: i64 = 200;
 
@@ -56,6 +59,8 @@ pub(crate) enum Command {
     MoveManual { from: usize, to: usize },
     /// reorder the rest of the playing context (indices within that section; only the YouTube lane)
     MoveContext { from: usize, to: usize },
+    /// "Remove from queue" (the YouTube lane's queue; Spotify keeps its queue on the account)
+    RemoveQueueRow(u64),
     ClearManualQueue,
     /// stop and forget the current song and its queue ("Nothing playing")
     Clear,
@@ -371,7 +376,7 @@ impl Actor {
             Command::AddUriToQueue(uri) => core.add_to_queue(uri, String::new()),
             Command::InsertManual { item, at } => core.insert_manual(vec![*item], at),
             Command::MoveManual { from, to } => core.move_manual(from, to),
-            Command::MoveContext { .. } => {}
+            Command::MoveContext { .. } | Command::RemoveQueueRow(_) => {}
             Command::ClearManualQueue => core.clear_queue(),
             // Spotify keeps its context on the device: here clearing can only stop it
             Command::Clear => core.pause(),
@@ -821,6 +826,10 @@ impl Actor {
                 self.youtube.move_context(from, to);
                 None
             }
+            Command::RemoveQueueRow(uid) => {
+                self.youtube.remove_row(uid);
+                None
+            }
             Command::ClearManualQueue => {
                 self.youtube.clear_manual();
                 None
@@ -890,7 +899,12 @@ impl Actor {
                         let source = yt.source.clone();
                         let tx = self.tx.clone();
                         tokio::spawn(async move {
-                            let result = source.resolve_track(request).await;
+                            // a stream that never comes would keep the song "loading" for ever: it fails instead,
+                            // and the lane skips it
+                            let result = match tokio::time::timeout(RESOLVE_TIMEOUT, source.resolve_track(request)).await {
+                                Ok(result) => result,
+                                Err(_) => Err(mf_i18n::t("YouTube didn't send this song's audio in time")),
+                            };
                             let _ = tx.send(Msg::YouTube(YtMsg::Resolved { seq, result: Box::new(result) }));
                         });
                     }
@@ -986,7 +1000,11 @@ impl Actor {
             shuffle: lane.shuffle(),
             repeat: lane.repeat(),
             current_index: if queue.first().is_some_and(|row| row.section == QueueSection::Current) { 0 } else { -1 },
-            error_text: lane.error().to_owned(),
+            // YouTube refused the audio and nobody is signed in: what helps (signing in), not the refusal itself
+            error_text: match self.yt.as_ref().and_then(|yt| yt.source.signed_out_hint()) {
+                Some(hint) if crate::engine::youtube::is_youtube_refusal(lane.error()) => hint,
+                _ => lane.error().to_owned(),
+            },
             direction: lane.direction(),
             level: self.level,
             levels_wanted: core.levels_wanted,

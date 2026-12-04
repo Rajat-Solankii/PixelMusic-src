@@ -36,6 +36,12 @@ pub const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 /// How long a track whose other-catalog stream failed goes straight to YouTube.
 pub const SKIP_TTL: Duration = Duration::from_secs(30 * 60);
 const CACHE_LIMIT: usize = 200;
+/// How long Monochrome / JioSaavn are waited for alone before YouTube is asked as well.
+pub const ALT_HEAD_START: Duration = Duration::from_millis(700);
+/// How long, in all, a song waits for the other catalogs before it plays from YouTube instead. The song then
+/// stays on YouTube to its end: two catalogs' copies are different masters (another length, another start), so a
+/// mid-song switch would always be heard. The search goes on and is cached, so the next play is lossless.
+pub const ALT_GRACE: Duration = Duration::from_millis(2500);
 
 /// The search page with JioSaavn's songs after the catalogue's tracks; when the catalogue failed, JioSaavn's songs
 /// alone (if any).
@@ -313,6 +319,10 @@ impl StreamSource for SourceChain {
         self.prefetch_track(StreamRequest::video(video_id))
     }
 
+    fn signed_out_hint(&self) -> Option<String> {
+        self.inner.youtube.signed_out_hint()
+    }
+
     fn invalidate(&self, video_id: &str) {
         let inner = &self.inner;
         if youtube::is_saavn_track(video_id) {
@@ -333,10 +343,30 @@ impl StreamSource for SourceChain {
             if youtube::is_saavn_track(&request.video_id) {
                 return inner.saavn_track(request).await;
             }
-            if let Some(stream) = inner.clone().alternative(request.clone()).await {
+            if !inner.wants_alternatives() || inner.skipped(&request.video_id) {
+                return inner.youtube.resolve_track(request).await;
+            }
+            if let Some(stream) = inner.cached(&request.video_id) {
                 return Ok(stream);
             }
-            inner.youtube.resolve_track(request).await
+            // the other catalogs and YouTube race: the lossless copy wins only if it is there in time
+            let mut alternative = tokio::spawn(inner.clone().alternative(request.clone()));
+            match tokio::time::timeout(ALT_HEAD_START, &mut alternative).await {
+                Ok(Ok(Some(stream))) => return Ok(stream),
+                Ok(_) => return inner.youtube.resolve_track(request).await,
+                Err(_) => {}
+            }
+            let mut youtube = tokio::spawn(inner.youtube.resolve_track(request.clone()));
+            let rest = ALT_GRACE.saturating_sub(ALT_HEAD_START);
+            if let Ok(Ok(Some(stream))) = tokio::time::timeout(rest, &mut alternative).await {
+                return Ok(stream);
+            }
+            // too slow (or nothing): YouTube plays the whole song; a late lossless find is cached for next time
+            log::info!("streams: {} plays from YouTube, the other catalogs were too slow", request.video_id);
+            match (&mut youtube).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
         })
     }
 

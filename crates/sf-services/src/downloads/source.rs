@@ -39,6 +39,10 @@ impl StreamSource for OfflineSource {
         self.inner.prefetch(video_id)
     }
 
+    fn signed_out_hint(&self) -> Option<String> {
+        self.inner.signed_out_hint()
+    }
+
     fn invalidate(&self, video_id: &str) {
         self.inner.invalidate(video_id);
     }
