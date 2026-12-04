@@ -117,6 +117,8 @@ pub mod qobject {
         #[qproperty(bool, youtube_library_sync, cxx_name = "youtubeLibrarySync", READ, WRITE = set_youtube_library_sync, NOTIFY = youtube_library_sync_changed)]
         #[qproperty(bool, youtube_personal_home, cxx_name = "youtubePersonalHome", READ, WRITE = set_youtube_personal_home, NOTIFY = youtube_personal_home_changed)]
         #[qproperty(bool, youtube_personal_radio, cxx_name = "youtubePersonalRadio", READ, WRITE = set_youtube_personal_radio, NOTIFY = youtube_personal_radio_changed)]
+        #[qproperty(QString, filter_words, cxx_name = "filterWords", READ, WRITE = set_filter_words, NOTIFY = filter_words_changed)]
+        #[qproperty(bool, pure_yt_music, cxx_name = "pureYtMusic", READ, WRITE = set_pure_yt_music, NOTIFY = pure_yt_music_changed)]
         #[qproperty(bool, lastfm_explore, cxx_name = "lastfmExplore", READ, WRITE = set_lastfm_explore, NOTIFY = lastfm_explore_changed)]
         #[qproperty(bool, lastfm_smart_mix, cxx_name = "lastfmSmartMix", READ, WRITE = set_lastfm_smart_mix, NOTIFY = lastfm_smart_mix_changed)]
         #[qproperty(bool, lastfm_show_mixes, cxx_name = "lastfmShowMixes", READ, WRITE = set_lastfm_show_mixes, NOTIFY = lastfm_show_mixes_changed)]
@@ -251,6 +253,8 @@ pub mod qobject {
         fn set_youtube_personal_home(self: Pin<&mut Settings>, value: bool);
         fn set_youtube_personal_radio(self: Pin<&mut Settings>, value: bool);
         fn set_lastfm_explore(self: Pin<&mut Settings>, value: bool);
+        fn set_filter_words(self: Pin<&mut Settings>, value: QString);
+        fn set_pure_yt_music(self: Pin<&mut Settings>, value: bool);
         fn set_lastfm_smart_mix(self: Pin<&mut Settings>, value: bool);
         fn set_lastfm_show_mixes(self: Pin<&mut Settings>, value: bool);
         fn set_lastfm_mix_retention_days(self: Pin<&mut Settings>, value: i32);
@@ -511,6 +515,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "lastfmExploreChanged"]
         fn lastfm_explore_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "filterWordsChanged"]
+        fn filter_words_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "pureYtMusicChanged"]
+        fn pure_yt_music_changed(self: Pin<&mut Settings>);
         #[qsignal]
         #[cxx_name = "lastfmSmartMixChanged"]
         fn lastfm_smart_mix_changed(self: Pin<&mut Settings>);
@@ -879,6 +889,8 @@ settings! {
     youtube_personal_home: bool = YouTubePersonalHome, set_youtube_personal_home, youtube_personal_home_changed;
     youtube_personal_radio: bool = YouTubePersonalRadio, set_youtube_personal_radio, youtube_personal_radio_changed;
     lastfm_explore: bool = LastFmExplore, set_lastfm_explore, lastfm_explore_changed;
+    filter_words: QString = FilterWords, set_filter_words, filter_words_changed;
+    pure_yt_music: bool = PureYtMusic, set_pure_yt_music, pure_yt_music_changed;
     lastfm_smart_mix: bool = LastFmSmartMix, set_lastfm_smart_mix, lastfm_smart_mix_changed;
     lastfm_show_mixes: bool = LastFmShowMixes, set_lastfm_show_mixes, lastfm_show_mixes_changed;
     lastfm_mix_retention_days: i32 = LastFmMixRetentionDays, set_lastfm_mix_retention_days, lastfm_mix_retention_days_changed;

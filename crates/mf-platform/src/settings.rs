@@ -155,6 +155,10 @@ pub enum SettingKey {
     YouTubePersonalHome,
     /// YouTube Music: radios and autoplay as the signed-in user; off — anonymously, from the current song only
     YouTubePersonalRadio,
+    /// words that hide a song (title, artist or album) from recommendations and the autoplay queue: a JSON list
+    FilterWords,
+    /// "Pure YouTube Music": music videos are left out of recommendations and the autoplay queue
+    PureYtMusic,
     /// Last.fm: Home gets shelves from the Last.fm feed (recent tracks, top albums, friends)
     LastFmExplore,
     /// Last.fm: Home's Daily Mix / Your Mix come from Last.fm recommendations instead of the local history
@@ -266,7 +270,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 123] = [
+    pub const ALL: [SettingKey; 125] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -343,6 +347,8 @@ impl SettingKey {
         SettingKey::YouTubeLibrarySync,
         SettingKey::YouTubePersonalHome,
         SettingKey::YouTubePersonalRadio,
+        SettingKey::FilterWords,
+        SettingKey::PureYtMusic,
         SettingKey::LastFmExplore,
         SettingKey::LastFmSmartMix,
         SettingKey::LastFmShowMixes,
@@ -472,6 +478,8 @@ impl SettingKey {
             YouTubeLibrarySync => "youtubeLibrarySync",
             YouTubePersonalHome => "youtubePersonalHome",
             YouTubePersonalRadio => "youtubePersonalRadio",
+            FilterWords => "filterWords",
+            PureYtMusic => "pureYtMusic",
             LastFmExplore => "lastfmExplore",
             LastFmSmartMix => "lastfmSmartMix",
             LastFmShowMixes => "lastfmShowMixes",
@@ -615,6 +623,8 @@ impl SettingKey {
             YouTubeLibrarySync => Bool(true),
             YouTubePersonalHome => Bool(true),
             YouTubePersonalRadio => Bool(true),
+            FilterWords => Str(DEFAULT_FILTER_WORDS_JSON.into()),
+            PureYtMusic => Bool(false),
             LastFmExplore => Bool(true),
             LastFmSmartMix => Bool(false),
             LastFmShowMixes => Bool(true),
@@ -1107,7 +1117,7 @@ pub fn category_keys(category: &str) -> Vec<SettingKey> {
             "lyricsShowSource", "lyricsSyncMs", "lyricsRomanize",
         ],
         "playback" => &[
-            "autoplay", "normalisation", "gapless", "bitrate", "crossfade", "playbackSpeed", "audioDevice",
+            "autoplay", "filterWords", "pureYtMusic", "normalisation", "gapless", "bitrate", "crossfade", "playbackSpeed", "audioDevice",
             "losslessStreams", "jioSaavnStreams", "youtubeDataSaver", "audioBalance", "monoAudio",
         ],
         "equalizer" => &["eqEnabled", "eqPreamp", "eqBands", "eqPreset"],
@@ -1117,6 +1127,10 @@ pub fn category_keys(category: &str) -> Vec<SettingKey> {
     };
     names.iter().filter_map(|name| SettingKey::from_name(name)).collect()
 }
+
+/// The filter words a new install starts with (Settings → Playback → Filtered Words; "Reset" brings them back).
+pub const DEFAULT_FILTER_WORDS: &[&str] = &["cover", "covers", "lofi", "lo-fi", "chillhop", "slowed", "reverb"];
+const DEFAULT_FILTER_WORDS_JSON: &str = r#"["cover","covers","lofi","lo-fi","chillhop","slowed","reverb"]"#;
 
 /// В памяти.
 #[derive(Default)]
@@ -1549,7 +1563,7 @@ mod reset_tests {
         }
         // the names in the table are all real keys (a typo would silently drop one)
         assert_eq!(seen.len(), CATEGORIES.iter().map(|c| category_keys(c).len()).sum::<usize>());
-        let total: usize = [14, 3, 38, 19, 12, 4, 5, 3].iter().sum();
+        let total: usize = [14, 3, 38, 19, 14, 4, 5, 3].iter().sum();
         assert_eq!(seen.len(), total, "a name in category_keys does not match a SettingKey");
         assert!(category_keys("stats").is_empty() && category_keys("backup").is_empty());
     }

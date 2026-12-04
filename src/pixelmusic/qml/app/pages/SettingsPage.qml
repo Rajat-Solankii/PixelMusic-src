@@ -152,8 +152,8 @@ Page {
           words: "local files folders storage cache downloads disk" },
         { key: "appearance", text: I18n.t("Appearance"), hint: I18n.t("Themes, colors, layout and visual styles"), icon: "palette", tone: "tertiary", hue: 330,
           words: "theme dark light color colour cover accent scale language font blur background island taskbar window animations palette" },
-        { key: "playback", text: I18n.t("Playback"), hint: I18n.t("Audio, sources, autoplay and sleep timer"), icon: "music_note", tone: "primary", hue: 0,
-          words: "audio output device lossless monochrome jiosaavn autoplay normalize volume sleep timer quality" },
+        { key: "playback", text: I18n.t("Playback"), hint: I18n.t("Audio, sources, autoplay, filtered words and sleep timer"), icon: "music_note", tone: "primary", hue: 0,
+          words: "audio output device lossless monochrome jiosaavn autoplay normalize volume sleep timer quality filter filtered words block cover lofi pure youtube music video" },
         { key: "equalizer", text: I18n.t("Equalizer"), hint: I18n.t("Bands, preamp and audio presets"), icon: "graphic_eq", tone: "secondary", hue: 38,
           words: "equalizer eq bass treble preamp preset" },
         { key: "lyrics", text: I18n.t("Lyrics"), hint: I18n.t("Synced lyrics, romanization, size and style"), icon: "lyrics", tone: "tertiary", hue: 285,
@@ -179,6 +179,7 @@ Page {
         case "window": return "appearance"
         case "reading": return "lyrics"
         case "sleep": return "playback"
+        case "filters": return "playback"
         case "storage": return "music"
         case "updates": return "about"
         }
@@ -1783,7 +1784,7 @@ Page {
         visible: status === Loader.Ready
         onLoaded: page._cardsLoaded()
         sourceComponent: ColumnLayout {
-            readonly property var cards: ({ playback: playbackCard, sleep: sleepTimerCard })
+            readonly property var cards: ({ playback: playbackCard, filters: filterWordsCard, sleep: sleepTimerCard })
             spacing: 24
             // ================= Воспроизведение =================
             SettingsCard {
@@ -1860,6 +1861,13 @@ Page {
                         onMoved: v => Player.volume = v
                     }
                 }
+            }
+
+            // Filtered Words + Pure YouTube Music (as in the Android app)
+            FilterWordsCard {
+                id: filterWordsCard
+                visible: page.shows("playback")
+                compact: page.compact
             }
 
             SleepTimerCard {

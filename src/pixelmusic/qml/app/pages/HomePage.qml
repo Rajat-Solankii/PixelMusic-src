@@ -38,7 +38,7 @@ Page {
     onHasLastFmChanged: _syncShelves()
     function _syncShelves() {
         const list = (signedIn ? (Home.shelves ?? []) : []).concat(youtubeHome ? (Home.youtubeShelves ?? []) : [])
-        const quick = list.findIndex(s => (s.key ?? "") === "quick" || /quick/i.test(s.title ?? ""))
+        const quick = list.findIndex(s => (s.key ?? "") === "quick" || (s.key ?? "") === "quickPicks" || /quick/i.test(s.title ?? ""))
         if (hasLastFm)
             list.splice(Math.min(quick + 2, list.length), 0, { key: "lastfmFeed", kind: "lastfm" })
         if (hasMixes)

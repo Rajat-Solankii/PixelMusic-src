@@ -7,6 +7,7 @@ use std::sync::Arc;
 use md3_model::{PlayContext, TrackItem, contexts};
 
 use super::{Then, WaveService};
+use crate::content_filter::ContentFilter;
 
 const EMPTY_TEXT: &str = "YouTube Music returned no songs for this radio.";
 use crate::youtube::{NextPage, YouTubeService, playlist_uri, radio_playlist_id};
@@ -169,8 +170,14 @@ impl WaveService {
             match result {
                 Ok(page) => {
                     let library = me.library.clone();
-                    let tracks: Vec<TrackItem> =
-                        page.tracks.into_iter().filter(|track| track.available && !library.is_hidden(&track.uri)).collect();
+                    // Filtered Words / Pure YouTube Music keep their songs out of the radio
+                    let filter = ContentFilter::from_settings(&me.settings);
+                    let tracks: Vec<TrackItem> = page
+                        .tracks
+                        .into_iter()
+                        .filter(|track| track.available && !library.is_hidden(&track.uri))
+                        .filter(|track| !filter.blocks(&track.title, &track.artists, &track.album))
+                        .collect();
                     if tracks.is_empty() {
                         me.snapshot.send_modify(|s| {
                             s.loading = false;
@@ -222,8 +229,14 @@ impl WaveService {
             match me.auth.youtube().radio(&video_id).await {
                 Ok(page) => {
                     let library = me.library.clone();
-                    let tracks: Vec<TrackItem> =
-                        page.tracks.into_iter().filter(|track| track.available && !library.is_hidden(&track.uri)).collect();
+                    // Filtered Words / Pure YouTube Music keep their songs out of the radio
+                    let filter = ContentFilter::from_settings(&me.settings);
+                    let tracks: Vec<TrackItem> = page
+                        .tracks
+                        .into_iter()
+                        .filter(|track| track.available && !library.is_hidden(&track.uri))
+                        .filter(|track| !filter.blocks(&track.title, &track.artists, &track.album))
+                        .collect();
                     // a context that no longer plays ignores these (`extend_context`)
                     me.player.extend_context(station, tracks);
                 }
@@ -242,9 +255,15 @@ impl WaveService {
         self.rt.spawn(async move {
             let youtube = me.auth.youtube();
             let library = me.library.clone();
+            // Filtered Words / Pure YouTube Music keep their songs out of the autoplay queue
+            let filter = ContentFilter::from_settings(&me.settings);
             let tracks = {
                 let mut radio = me.yt_autoplay.lock().await;
-                radio.next_batch(youtube.as_ref(), &track, AUTOPLAY_BATCH, |item| !library.is_hidden(&item.uri)).await
+                radio
+                    .next_batch(youtube.as_ref(), &track, AUTOPLAY_BATCH, |item| {
+                        !library.is_hidden(&item.uri) && !filter.blocks(&item.title, &item.artists, &item.album)
+                    })
+                    .await
             };
             tracing::debug!("youtube autoplay after {}: {} songs", track.uri, tracks.len());
             // the lane ignores these if another song plays by now; an empty answer makes it ask again

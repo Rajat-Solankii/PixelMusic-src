@@ -138,6 +138,7 @@ impl HomeService {
         });
         rt.spawn(listen(Arc::downgrade(&service)));
         service.spawn_yt_listener();
+        service.spawn_filter_listener();
         service.publish_mixes();
         service
     }

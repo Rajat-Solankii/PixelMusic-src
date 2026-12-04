@@ -12,6 +12,8 @@ use super::HomeService;
 use crate::ServiceError;
 use crate::auth::YouTubeAuthEvent;
 use crate::catalog::yt_error;
+use crate::content_filter::{self, ContentFilter};
+use mf_platform::settings::SettingKey;
 use crate::youtube::{BrowseRef, Mood, Shelf, ShelvesPage, YtItem};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -165,7 +167,90 @@ fn home_shelves(offset: usize, page: &ShelvesPage) -> Vec<HomeShelf> {
         .collect()
 }
 
+/// Songs in the Quick picks shelf, and at most this many by one artist (as the Android app's Quick Picks).
+pub(crate) const QUICK_PICKS: usize = 20;
+const QUICK_PICKS_PER_ARTIST: usize = 2;
+pub(crate) const QUICK_PICKS_KEY: &str = "quickPicks";
+
+/// YouTube Music no longer names a shelf "Quick picks" (its song lists are "Song mixes", "Trending songs for you",
+/// …), so Home builds its own, as the Android app does: the songs of the feed's first page in its order, each once,
+/// two per artist at most. A feed that still sends "Quick picks" keeps its own; too few songs make none.
+pub(crate) fn with_quick_picks(mut shelves: Vec<HomeShelf>) -> Vec<HomeShelf> {
+    if shelves.iter().any(|shelf| shelf.title.to_lowercase().contains("quick")) {
+        return shelves;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut items = Vec::new();
+    for item in shelves.iter().filter(|shelf| shelf.kind == "tracks").flat_map(|shelf| shelf.items.iter()) {
+        let uri = item["uri"].as_str().unwrap_or("");
+        if uri.is_empty() || !seen.insert(uri.to_owned()) {
+            continue;
+        }
+        let artist = item["artists"].as_str().unwrap_or("").to_lowercase();
+        let count = per_artist.entry(artist).or_insert(0);
+        if *count >= QUICK_PICKS_PER_ARTIST {
+            continue;
+        }
+        *count += 1;
+        items.push(item.clone());
+        if items.len() == QUICK_PICKS {
+            break;
+        }
+    }
+    if items.len() >= 4 {
+        let quick = HomeShelf {
+            key: QUICK_PICKS_KEY.to_owned(),
+            title: mf_i18n::t("Quick picks"),
+            kind: "tracks".to_owned(),
+            items,
+            ..Default::default()
+        };
+        shelves.insert(0, quick);
+    }
+    shelves
+}
+
+/// Filtered Words / Pure YouTube Music on the home feed: blocked songs leave their shelves, a shelf left empty goes,
+/// and in pure mode the music-video shelves go as a whole.
+pub(crate) fn filter_shelves(filter: &ContentFilter, shelves: Vec<HomeShelf>) -> Vec<HomeShelf> {
+    if filter.is_off() {
+        return shelves;
+    }
+    shelves
+        .into_iter()
+        .filter(|shelf| !(filter.pure() && content_filter::is_video_shelf(&shelf.title)))
+        .filter_map(|mut shelf| {
+            let before = shelf.items.len();
+            shelf.items.retain(|item| !filter.blocks_item(item));
+            (before == 0 || !shelf.items.is_empty()).then_some(shelf)
+        })
+        .collect()
+}
+
 impl HomeService {
+    fn filter_feed(&self, shelves: Vec<HomeShelf>) -> Vec<HomeShelf> {
+        filter_shelves(&ContentFilter::from_settings(&self.settings), shelves)
+    }
+
+    /// Changing the filter words or pure mode reads the feed again, filtered the new way.
+    pub(super) fn spawn_filter_listener(&self) {
+        let mut changes = self.settings.subscribe();
+        let me = self.me.clone();
+        self.rt.spawn(async move {
+            loop {
+                match changes.recv().await {
+                    Ok(SettingKey::FilterWords | SettingKey::PureYtMusic) => {
+                        let Some(service) = me.upgrade() else { return };
+                        service.reload_youtube_if_shown();
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+
     pub(super) fn spawn_yt_listener(&self) {
         let mut events = self.auth.subscribe_youtube();
         let me = self.me.clone();
@@ -234,7 +319,7 @@ impl HomeService {
                     }
                     service.yt_home.send_replace(YouTubeHomeSnapshot {
                         loading: false,
-                        shelves: Arc::new(home_shelves(0, &page)),
+                        shelves: Arc::new(with_quick_picks(service.filter_feed(home_shelves(0, &page)))),
                         has_more: page.continuation.is_some(),
                         error_text: String::new(),
                     });
@@ -266,7 +351,7 @@ impl HomeService {
                     crate::lock(&service.yt_state).continuation = page.continuation.clone();
                     service.yt_home.send_modify(|s| {
                         let mut shelves = (*s.shelves).clone();
-                        shelves.extend(home_shelves(shelves.len(), &page));
+                        shelves.extend(service.filter_feed(home_shelves(shelves.len(), &page)));
                         s.shelves = Arc::new(shelves);
                         s.has_more = page.continuation.is_some();
                         s.loading = false;
@@ -324,6 +409,46 @@ mod tests {
 
     fn shelf(items: Vec<YtItem>) -> Shelf {
         Shelf { title: "Quick picks".into(), items, more: None, continuation: None, ..Default::default() }
+    }
+
+    fn song_shelf(title: &str, songs: &[(&str, &str)]) -> HomeShelf {
+        let items = songs
+            .iter()
+            .map(|(id, artist)| serde_json::json!({ "uri": format!("youtube:track:{id}"), "title": id, "artists": artist }))
+            .collect();
+        HomeShelf { key: format!("youtube:0:{title}"), title: title.into(), kind: "tracks".into(), items, ..Default::default() }
+    }
+
+    #[test]
+    fn home_builds_its_own_quick_picks_from_the_feeds_songs() {
+        let mixes = song_shelf("Song mixes", &[("a", "X"), ("b", "X"), ("c", "X"), ("d", "Y"), ("e", "Z")]);
+        let trending = song_shelf("Trending songs for you", &[("a", "X"), ("f", "W"), ("g", "V")]);
+        let shelves = with_quick_picks(vec![mixes, trending]);
+        assert_eq!(shelves.len(), 3);
+        assert_eq!((shelves[0].key.as_str(), shelves[0].kind.as_str()), (QUICK_PICKS_KEY, "tracks"));
+        let ids: Vec<&str> = shelves[0].items.iter().map(|item| item["title"].as_str().unwrap()).collect();
+        // each song once, two per artist at most, in the feed's order
+        assert_eq!(ids, ["a", "b", "d", "e", "f", "g"]);
+    }
+
+    #[test]
+    fn a_feed_with_its_own_quick_picks_or_too_few_songs_gets_none() {
+        let own = song_shelf("Quick picks", &[("a", "X"), ("b", "Y"), ("c", "Z"), ("d", "W")]);
+        assert_eq!(with_quick_picks(vec![own]).len(), 1);
+        let few = song_shelf("Song mixes", &[("a", "X"), ("b", "Y")]);
+        assert_eq!(with_quick_picks(vec![few]).len(), 1);
+    }
+
+    #[test]
+    fn filter_words_empty_a_shelf_and_pure_mode_drops_video_shelves() {
+        let filter = ContentFilter::new(&["cover"], true);
+        let covers = song_shelf("Covers and remixes", &[("Song (Cover)", "X"), ("Other - Cover", "Y")]);
+        let videos = song_shelf("Music videos for you", &[("a", "X")]);
+        let kept = song_shelf("Trending", &[("Perfect", "Ed Sheeran"), ("Hit (Piano Cover)", "Z")]);
+        let shelves = filter_shelves(&filter, vec![covers, videos, kept]);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].items.len(), 1);
+        assert_eq!(shelves[0].items[0]["title"], "Perfect");
     }
 
     #[test]
