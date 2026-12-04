@@ -314,46 +314,40 @@ async fn youtube_uris_route_to_youtube_and_need_an_account_for_likes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_playlists_mirror_their_edits_to_youtube_music() {
+async fn local_playlists_stay_local_until_copied_to_youtube_music() {
     let f = fixture_services().await;
     let auth = f.auth(f.server.youtube());
     let library = library(&f, &auth);
     auth.youtube_sign_in_with_cookies(COOKIES).unwrap();
     wait_for("sign-in", || auth.is_youtube_signed_in()).await;
     wait_for("library", || !library.youtube_loading()).await;
-    assert!(f.settings.get_bool(mf_platform::SettingKey::LocalPlaylistSync), "on by default");
 
-    // a new local playlist gets a private mirror with its YouTube songs (the local file is left out)
+    // a new local playlist is not mirrored (the old sync is gone), even after its delay
     let id = library.create_local_playlist(
         "Mirror me".into(),
         vec!["youtube:track:a".into(), "local:track:00ff".into(), "youtube:track:b".into()],
         None,
     );
-    wait_for("mirror created", || library.local_playlists()[0].youtube_id.as_deref() == Some("PLmirror")).await;
-    let create = &f.server.requests_to("playlist/create")[0].body;
-    assert_eq!((create["title"].as_str(), create["privacyStatus"].as_str()), (Some("Mirror me"), Some("PRIVATE")));
-    assert_eq!(create["videoIds"], json!(["a", "b"]));
-    assert!(!library.local_playlists()[0].dirty);
-    let entries = library.entries(LibraryKind::Playlists, "all", "");
-    assert!(entries.iter().any(|entry| entry.uri == id.as_str()));
-    assert!(!entries.iter().any(|entry| entry.uri == "youtube:playlist:PLmirror"), "the mirror is not listed twice");
-
-    // an edit: the mirror is read and brought in line (its other songs out, the new one in)
     library.add_tracks(id.clone(), vec!["youtube:track:c".into()]);
-    wait_for("edit synced", || !library.local_playlists()[0].dirty).await;
-    assert!(f.server.requests_to("/browse").iter().any(|request| request.body["browseId"] == "VLPLmirror"));
-    let edits: Vec<Value> = f.server.requests_to("edit_playlist").into_iter().map(|request| request.body).collect();
-    let actions: Vec<&Value> = edits.iter().flat_map(|edit| edit["actions"].as_array().unwrap()).collect();
-    assert!(actions.iter().any(|action| action["action"] == "ACTION_REMOVE_VIDEO"), "{edits:?}");
-    let added: Vec<&str> = actions.iter().filter_map(|action| action["addedVideoId"].as_str()).collect();
-    assert_eq!(added, ["a", "b", "c"]);
-
-    // the setting off: edits stay local (and wait for the next sync)
-    f.settings.set(mf_platform::SettingKey::LocalPlaylistSync, mf_platform::settings::SettingValue::Bool(false));
-    let before = f.server.requests.lock().unwrap().len();
-    library.rename_playlist(id.clone(), "Offline".into());
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(f.server.requests.lock().unwrap().len(), before);
-    assert!(library.local_playlists()[0].dirty);
+    assert!(f.server.requests_to("playlist/create").is_empty(), "no automatic copy");
+    assert!(f.server.requests_to("edit_playlist").is_empty());
+    assert!(library.local_playlists()[0].youtube_id.is_none());
+
+    // "Add to YouTube Music": one private copy with its YouTube songs (the local file left out), under the name given
+    library.copy_local_to_youtube(id.clone(), "My copy".into());
+    wait_for("copy created", || !f.server.requests_to("playlist/create").is_empty()).await;
+    let create = &f.server.requests_to("playlist/create")[0].body;
+    assert_eq!((create["title"].as_str(), create["privacyStatus"].as_str()), (Some("My copy"), Some("PRIVATE")));
+    assert_eq!(create["videoIds"], json!(["a", "b", "c"]));
+    // the two stay separate: the local playlist is not linked to the copy
+    assert!(library.local_playlists()[0].youtube_id.is_none());
+    assert!(library.entries(LibraryKind::Playlists, "all", "").iter().any(|entry| entry.uri == id.as_str()));
+
+    // the name check for a clash: an account playlist's own name, whatever its case and spaces
+    if let Some(existing) = library.youtube_playlists().into_iter().map(|item| item.title).find(|title| !title.trim().is_empty()) {
+        assert!(library.youtube_playlist_named(&format!("  {}  ", existing.to_uppercase())));
+    }
+    assert!(!library.youtube_playlist_named("A name nobody has"));
     let _ = std::fs::remove_dir_all(&f.dir);
 }

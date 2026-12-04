@@ -222,13 +222,6 @@ ColumnLayout {
             subtitle: I18n.t("Display or hide saved Last.fm Smart Mix playlists on the Library playlists page.")
             icon: "queue_music"
         }
-        SwitchRow {
-            // local playlists (library/local.rs) mirror their edits to a linked YouTube Music playlist
-            key: "localPlaylistSync"
-            title: I18n.t("Sync local playlists to YouTube Music")
-            subtitle: I18n.t("Sync local playlist edits back to your YouTube Music account.")
-            icon: "public"
-        }
         // retention: a radio group of chips under the row text
         Rectangle {
             Layout.fillWidth: true

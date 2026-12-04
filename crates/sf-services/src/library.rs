@@ -1205,6 +1205,31 @@ impl LibraryService {
     }
 
     /// Локальный стоп-лист (HiddenTracks) + Feedback{Dislike}; если трек играет — next().
+    /// "Not interested": the song is kept out of autoplay, radios and recommendations on this computer (the
+    /// hidden list they already skip) without rating it anywhere. Taking it out of the queue is the caller's.
+    pub fn not_interested(&self, track: TrackItem) {
+        let uri = track.play_uri();
+        self.hide_uri(&uri);
+        self.notice(mf_i18n::t("You won’t be recommended this song"));
+    }
+
+    /// Add to the hidden list (saved in the settings).
+    fn hide_uri(&self, uri: &str) {
+        let list = {
+            let mut state = lock(&self.state);
+            if !state.hidden.insert(uri.to_owned()) {
+                None
+            } else {
+                let mut list: Vec<String> = state.hidden.iter().cloned().collect();
+                list.sort();
+                Some(list)
+            }
+        };
+        if let Some(list) = list {
+            write_list(&self.settings, SettingKey::HiddenTracks, &list);
+        }
+    }
+
     pub fn dislike(&self, track: TrackItem) {
         if yt::is_youtube(&track.uri) {
             return self.yt_dislike(track);
@@ -2320,6 +2345,15 @@ impl LibraryService {
     }
 
     pub fn create_playlist(&self, title: String, track: Option<TrackItem>) {
+        // signed in to YouTube Music only (no Spotify): a new playlist goes to the YouTube Music account, the one the
+        // sidebar lists; a non-YouTube song (a local file) still makes a local playlist
+        if self.creates_local()
+            && lock(&self.yt).signed_in
+            && track.as_ref().is_none_or(|track| yt::is_youtube(&track.uri))
+        {
+            let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
+            return self.create_youtube_playlist(title, track.iter().map(|track| track.uri.clone()).collect());
+        }
         if self.creates_local() {
             let uris = track.iter().map(TrackItem::play_uri).collect();
             self.create_local_playlist(title, uris, track);

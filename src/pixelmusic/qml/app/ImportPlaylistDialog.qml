@@ -3,9 +3,11 @@ import QtQuick.Layouts
 import Md3
 import PixelMusic.Core
 
-// Диалог «Импорт плейлиста» (как NewPlaylistDialog): ссылка на плейлист YouTube / YouTube Music или Spotify →
-// Library.importPlaylist(text, save). Песни ищутся в YouTube Music; save — сохранить найденное в новый
-// приватный плейлист YouTube Music (нужен вход). Ход и итог — свойства Library.import*.
+// "Import playlist": a YouTube / YouTube Music or Spotify playlist link → Library.importPlaylist(link, ""). The songs
+// are found on YouTube Music and saved as a local playlist under the source playlist's own name (no account needed;
+// with YouTube Music playlist sync on it is mirrored there too). The import runs in the background: closing the
+// window leaves it running, with its progress in the sidebar (ImportProgressCard). Progress and result: the
+// Library.import* properties.
 Item {
     id: root
 
@@ -14,26 +16,35 @@ Item {
     property bool started: false
     readonly property bool running: Library.importRunning
     readonly property bool finished: started && !running
-    readonly property bool canSave: Auth.youtubeSignedIn
+    readonly property bool canImport: field.text.trim() !== "" && !running
+
+    // the saved local playlist opens in Main (the router lives there)
+    signal openPlaylist(string uri, string title)
 
     function open() {
+        opened = true
+        // an import still running: the window shows its progress (opened again from the sidebar card)
+        if (running) {
+            started = true
+            return
+        }
         field.text = ""
         started = false
-        saveSwitch.checked = canSave
-        opened = true
         field.inputItem.forceActiveFocus()
     }
-    function close() {
-        if (running)
-            Library.cancelImport()
-        opened = false
+    // closing leaves a running import going on in the background (the sidebar shows its progress)
+    function close() { opened = false }
+    function stop() {
+        Library.cancelImport()
+        started = false
     }
     function submit() {
         const text = field.text.trim()
-        if (text === "" || running)
+        if (!canImport)
             return
         started = true
-        Library.importPlaylist(text, saveSwitch.checked && canSave)
+        // "": the playlist keeps the source playlist's own name
+        Library.importPlaylist(text, "")
     }
     function statusText() {
         if (running)
@@ -41,7 +52,10 @@ Item {
                                            : I18n.t("Reading the playlist…")
         if (Library.importError !== "")
             return Library.importError
-        return I18n.t("Found {0} of {1} songs", Library.importTracks ? Library.importTracks.count : 0, Library.importTotal)
+        const found = I18n.t("Found {0} of {1} songs", Library.importTracks ? Library.importTracks.count : 0, Library.importTotal)
+        return Library.importPlaylistUri !== ""
+            ? found + ". " + I18n.t("Saved as the local playlist “{0}”.", Library.importTitle)
+            : found
     }
 
     anchors.fill: parent
@@ -106,24 +120,6 @@ Item {
                 Keys.onEscapePressed: root.close()
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 12
-                opacity: root.canSave ? 1 : Theme.stateLayer.disabledContent
-                Label {
-                    Layout.fillWidth: true
-                    text: root.canSave ? I18n.t("Save as a YouTube Music playlist")
-                                       : I18n.t("Sign in to YouTube Music to save the result as a playlist")
-                    type: "bodyMedium"
-                    wrapMode: Text.WordWrap
-                }
-                Switch {
-                    id: saveSwitch
-                    enabled: root.canSave && !root.running
-                    onToggled: c => checked = c
-                }
-            }
-
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: root.started
@@ -131,10 +127,27 @@ Item {
                 WavyProgress {
                     Layout.fillWidth: true
                     visible: root.running
-                    value: Library.importTotal > 0 ? Library.importDone / Library.importTotal : 0
+                    value: Library.importTotal > 0 ? Math.min(1, Library.importDone / Library.importTotal) : 0
+                }
+                // the song count on the left, the percentage on the right
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.running && Library.importTotal > 0
+                    Label {
+                        Layout.fillWidth: true
+                        text: I18n.t("{0} of {1} songs", Library.importDone, Library.importTotal)
+                        type: "labelMedium"
+                        color: Theme.fgSurfaceVariant
+                    }
+                    Label {
+                        text: Math.round(Math.min(1, Library.importDone / Math.max(1, Library.importTotal)) * 100) + "%"
+                        type: "labelMedium"
+                        color: Theme.primary
+                    }
                 }
                 Label {
                     Layout.fillWidth: true
+                    visible: !root.running || Library.importTotal === 0
                     text: root.statusText()
                     type: "bodyMedium"
                     color: root.finished && Library.importError !== "" ? Theme.error : Theme.fgSurfaceVariant
@@ -145,16 +158,23 @@ Item {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
+                // while it runs: stop it, or hide the window and let it go on in the background
                 Button {
-                    text: root.finished ? I18n.t("Close") : I18n.t("Cancel")
+                    visible: root.running
+                    text: I18n.t("Stop import")
                     style: "text"
+                    onClicked: root.stop()
+                }
+                Button {
+                    text: root.running ? I18n.t("Run in background") : root.finished ? I18n.t("Close") : I18n.t("Cancel")
+                    style: root.running ? "tonal" : "text"
                     onClicked: root.close()
                 }
                 Button {
                     visible: root.finished && Library.importPlaylistUri !== ""
                     text: I18n.t("Open")
                     onClicked: {
-                        Catalog.openUri(Library.importPlaylistUri)
+                        root.openPlaylist(Library.importPlaylistUri, Library.importTitle)
                         root.close()
                     }
                 }
@@ -170,7 +190,7 @@ Item {
                 Button {
                     visible: !root.finished
                     text: I18n.t("Import")
-                    enabled: field.text.trim() !== "" && !root.running
+                    enabled: root.canImport
                     onClicked: root.submit()
                 }
             }

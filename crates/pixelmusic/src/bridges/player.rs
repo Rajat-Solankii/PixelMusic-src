@@ -173,6 +173,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "playQueueRow"]
         fn play_queue_row(self: &Player, uid: f64);
+        /// "Remove from queue" by the row's uid (the playing row skips to the next)
+        #[qinvokable]
+        #[cxx_name = "removeQueueRow"]
+        fn remove_queue_row(self: &Player, uid: f64);
         /// Контекст по URI (плейлист/альбом/исполнитель/шоу/станция) с трека offsetUri ("" — с начала).
         #[qinvokable]
         #[cxx_name = "playContext"]
@@ -667,6 +671,12 @@ impl qobject::Player {
         this.position_set_at = Some(Instant::now());
         self.as_mut().position_changed();
         ctx().services.player.seek_relative(i64::from(delta_ms));
+    }
+
+    fn remove_queue_row(&self, uid: f64) {
+        if uid.is_finite() && uid >= 0.0 {
+            ctx().services.player.remove_queue_row(uid as u64);
+        }
     }
 
     fn play_queue_row(&self, uid: f64) {

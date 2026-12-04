@@ -170,7 +170,7 @@ pub mod qobject {
         /// save: also create a private YouTube Music playlist from the matches (needs the account).
         #[qinvokable]
         #[cxx_name = "importPlaylist"]
-        fn import_playlist(self: &Library, input: &QString, save: bool);
+        fn import_playlist(self: &Library, input: &QString, name: &QString);
         #[qinvokable]
         #[cxx_name = "cancelImport"]
         fn cancel_import(self: &Library);
@@ -215,6 +215,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "addTargets"]
         fn add_targets(self: &Library) -> QList_QVariant;
+        /// "Add to YouTube Music": a one-time copy of a local playlist under `title`
+        /// "Not interested": kept out of autoplay, radios and recommendations here, rated nowhere
+        #[qinvokable]
+        #[cxx_name = "notInterested"]
+        fn not_interested(self: &Library, track: &QMap_QString_QVariant);
+        #[qinvokable]
+        #[cxx_name = "copyLocalToYouTube"]
+        fn copy_local_to_youtube(self: &Library, playlist_id: &QString, title: &QString);
+        /// the account already has a playlist of this name
+        #[qinvokable]
+        #[cxx_name = "youtubePlaylistNamed"]
+        fn youtube_playlist_named(self: &Library, title: &QString) -> bool;
     }
 
     impl cxx_qt::Threading for Library {}
@@ -380,10 +392,10 @@ impl qobject::Library {
         model_ptr(&self.import_tracks)
     }
 
-    fn import_playlist(&self, input: &QString, save: bool) {
+    fn import_playlist(&self, input: &QString, name: &QString) {
         let input = input.to_string();
         if !input.trim().is_empty() {
-            ctx().services.library.import_playlist(input, save);
+            ctx().services.library.import_playlist(input, name.to_string());
         }
     }
 
@@ -563,8 +575,8 @@ impl qobject::Library {
         }
         let library = &ctx().services.library;
         let local = library.local_playlists();
-        let mirrors: std::collections::HashSet<String> =
-            local.iter().filter_map(|playlist| playlist.youtube_id.as_deref()).map(sf_services::youtube::playlist_uri).collect();
+        // local playlists are no longer mirrored: an old copy on YouTube Music is a playlist of its own
+        let mirrors: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut targets: Vec<Target> =
             local.iter().map(|playlist| Target { playlist_id: playlist.uri(), title: playlist.title.clone(), local: true }).collect();
         targets.extend(
@@ -575,6 +587,20 @@ impl qobject::Library {
                 .map(|item| Target { playlist_id: item.uri, title: item.title, local: false }),
         );
         super::to_qlist(&targets)
+    }
+
+    fn not_interested(&self, track: &QVariantMap) {
+        if let Some(track) = track_from_map(track) {
+            ctx().services.library.not_interested(track);
+        }
+    }
+
+    fn copy_local_to_youtube(&self, playlist_id: &QString, title: &QString) {
+        ctx().services.library.copy_local_to_youtube(pid(playlist_id), title.to_string());
+    }
+
+    fn youtube_playlist_named(&self, title: &QString) -> bool {
+        ctx().services.library.youtube_playlist_named(&title.to_string())
     }
 
     fn follow_playlist(&self, playlist_id: &QString) {

@@ -116,12 +116,19 @@ Item {
         if (_isCurrent && !_mini)
             items.push({ id: "repeat", text: I18n.t("Repeat this"), icon: Player.repeat === "one" ? "repeat_one" : "repeat",
                          checked: Player.repeat !== "off" })
-        if (_isCurrent && Player.source === "radio")
-            items.push({ id: "dislike", text: I18n.t("Don't recommend"), icon: "thumb_down" })
-        items.push(
-            { id: "queue", text: I18n.t("Open queue"), icon: "queue_music" },
-            { separator: true }
-        )
+        // a row of the queue (it carries its uid): take it out of the queue
+        if (typeof track.uid === "number" && Player.queueReorderable)
+            items.push({ id: "removequeue", text: I18n.t("Remove from queue"), icon: "playlist_remove" })
+        items.push({ id: "queue", text: I18n.t("Open queue"), icon: "queue_music" })
+        if (!_episode && (track.uri ?? "") !== "")
+            items.push(
+                { separator: true },
+                // kept out of autoplay, radios and recommendations here; rated nowhere
+                { id: "notinterested", text: I18n.t("Not interested"), icon: "block" },
+                // a dislike: on YouTube Music it rates the song on the account too
+                { id: "dislike", text: I18n.t("Dislike"), icon: "thumb_down" }
+            )
+        items.push({ separator: true })
         if (!_episode) {
             items.push({ id: "like", text: liked ? I18n.t("Remove from Liked Songs") : I18n.t("Save to Liked Songs"), icon: "favorite" },
                        { id: "playlist", text: I18n.t("Add to playlist"), icon: "playlist_add", submenu: _playlistItems() })

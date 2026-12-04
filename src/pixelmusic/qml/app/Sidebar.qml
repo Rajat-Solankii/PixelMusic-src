@@ -51,7 +51,23 @@ Item {
         rowMenu.open([{ id: "pin", text: pinned ? I18n.t("Unpin") : I18n.t("Pin to top"), icon: "push_pin" }],
                      rowMenu.mapFromItem(null, point.x, point.y))
     }
+    // "+" next to Playlists: a new empty playlist, or one imported from a YouTube / Spotify link
+    function openAddMenu(button) {
+        const at = rowMenu.mapFromItem(button, 0, 0)
+        rowMenu.open([
+            { id: "newPlaylist", text: I18n.t("New playlist"), icon: "playlist_add" },
+            { id: "importPlaylist", text: I18n.t("Import playlist"), icon: "download" }
+        ], at, Qt.size(button.width, button.height))
+    }
     function _menuAction(id) {
+        if (id === "newPlaylist")
+            return root.newPlaylistRequested()
+        if (id === "importPlaylist") {
+            const w = root.Window.window
+            if (w && typeof w.openImportDialog === "function")
+                w.openImportDialog()
+            return
+        }
         const entry = _menuEntry
         if (!entry || id !== "pin")
             return
@@ -111,7 +127,8 @@ Item {
     // разделов (плейлисты, альбомы, исполнители, подкасты и «Любимые»). Папок в этой сводке нет.
     readonly property bool libraryMode: Settings.sidebarLibrary === true
     readonly property var _recent: signedIn && libraryMode ? Library.recentEntries(40) : null
-    readonly property var _source: signedIn && !libraryMode ? Library.items("playlists", "all", "spotify") : null
+    // local playlists live on this computer: listed signed out as well (the account's join them once signed in)
+    readonly property var _source: !libraryMode ? Library.items("playlists", "all", "spotify") : null
     property var playlists: []
     property var recentItems: []
     property var expandedFolders: ({})      // id папки → true
@@ -166,7 +183,18 @@ Item {
             if (e.kind === "folder")
                 addChildren(e.id, 1)
         }
-        playlists = out
+        // Local playlists and the account's (YouTube Music) ones in sections of their own, each under a small
+        // heading; one kind alone needs no heading. A folder's children stay with their folder (account side).
+        const isLocal = e => String(e.uri ?? e.id ?? "").startsWith("local:playlist:")
+        const local = out.filter(e => (e.depth ?? 0) === 0 && isLocal(e))
+        const online = out.filter(e => !((e.depth ?? 0) === 0 && isLocal(e)))
+        if (!root.rail && local.length > 0 && online.length > 0) {
+            playlists = [{ kind: "header", id: "header:local", title: I18n.t("On this computer") }].concat(local,
+                [{ kind: "header", id: "header:online", title: Auth.youtubeSignedIn ? I18n.t("YouTube Music") : I18n.t("Your account") }],
+                online)
+            return
+        }
+        playlists = local.concat(online)
     }
     on_SourceChanged: _rebuild()
     // при входе модель появляется раньше, чем Connections на неё переключится
@@ -360,8 +388,8 @@ Item {
                 icon: "add"
                 size: "xs"
                 iconColor: Theme.primary
-                enabled: root.spotifySignedIn
-                onClicked: root.newPlaylistRequested()
+                // Spotify, YouTube Music or neither (a local playlist): a playlist can always be made or imported
+                onClicked: root.openAddMenu(this)
                 // в режиме «Библиотека» список не плейлистов: кнопка «новый плейлист» тут не к месту
                 opacity: root.rail || root.libraryMode ? 0 : 1
                 visible: opacity > 0
@@ -370,7 +398,8 @@ Item {
         }
 
         FadeLabel {
-            visible: opacity > 0 && !root.signedIn
+            // signed out with no local playlist either: a hint (local playlists are listed without an account)
+            visible: opacity > 0 && !root.signedIn && (root.libraryMode || root.playlists.length === 0)
             Layout.preferredWidth: root.labelWidth + 28 + 8
             Layout.leftMargin: root.iconInset
             Layout.topMargin: 4
@@ -419,10 +448,24 @@ Item {
             lineHeight: 1.2
         }
 
+        // a playlist import running in the background: its wavy progress, above the playlists it will join
+        ImportProgressCard {
+            visible: Library.importRunning && !root.rail
+            Layout.fillWidth: true
+            Layout.leftMargin: 4
+            Layout.rightMargin: 4
+            Layout.topMargin: 4
+            onClicked: {
+                const w = root.Window.window
+                if (w && typeof w.openImportDialog === "function")
+                    w.openImportDialog()
+            }
+        }
+
         // Плейлисты пользователя (или сводка «Библиотеки»): своя прокрутка, если строк много
         ListView {
             id: playlistList
-            visible: root.signedIn && count > 0
+            visible: (root.signedIn || !root.libraryMode) && count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.topMargin: 4
@@ -431,15 +474,32 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             acceptedButtons: Qt.NoButton
             model: root.libraryMode ? root.recentItems : root.playlists
-            delegate: NavItem {
-                id: row
+            delegate: Item {
+                id: cell
                 required property var modelData
+                readonly property bool header: (modelData.kind ?? "") === "header"
+                width: ListView.view.width
+                height: header ? 30 : row.height
+                // "On this computer" / "YouTube Music": a section heading, not a row
+                FadeLabel {
+                    visible: cell.header
+                    x: root.iconInset
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 4
+                    text: cell.header ? (cell.modelData.title ?? "") : ""
+                    type: "labelSmall"
+                    color: Theme.fgSurfaceVariant
+                }
+            NavItem {
+                id: row
+                visible: !cell.header
+                readonly property var modelData: cell.modelData
                 readonly property string kind: modelData.kind ?? ""
                 readonly property bool folder: kind === "folder"
                 readonly property bool expanded: folder && root.expandedFolders[modelData.id] === true
                 readonly property real indent: Math.min(modelData.depth ?? 0, root.maxDepth) * root.indentStep
                 bold: false
-                width: ListView.view.width
+                width: cell.width
                 compact: root.rail
                 iconInset: root.iconInset + indent
                 labelWidth: root.labelWidth - indent - (folder ? 28 : 0)
@@ -482,6 +542,7 @@ Item {
                     onClicked: root.toggleFolder(row.modelData.id)
                     Accessible.name: row.expanded ? I18n.t("Collapse folder") : I18n.t("Expand folder")
                 }
+            }
             }
             SmoothScroll { flickable: playlistList; wheelStep: Settings.wheelStep; showScrollBar: false }
         }

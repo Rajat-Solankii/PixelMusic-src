@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use md3_model::{LibraryEntry, ListChange, PlaylistId, PlaylistItem, TrackItem, ids::LOCAL_PLAYLIST};
-use mf_platform::settings::SettingKey;
 use serde::{Deserialize, Serialize};
 
 use super::{LibraryEvent, LibraryKind, LibraryService, PlaylistInfo};
@@ -251,8 +250,35 @@ impl LibraryService {
     }
 
     /// `youtube:playlist:<id>` of the mirrors: the Library list shows the local playlist instead.
+    /// YouTube Music playlists that stand in for a local one (hidden from the account's list). Local playlists are
+    /// no longer mirrored: a copy made by "Add to YouTube Music" (or by the old sync) is a playlist of its own.
     pub(super) fn local_mirror_uris(&self) -> HashSet<String> {
-        self.local().playlists.iter().filter_map(|playlist| playlist.youtube_id.as_deref()).map(playlist_uri).collect()
+        HashSet::new()
+    }
+
+    /// "Add to YouTube Music": a one-time copy of the local playlist (its YouTube songs) as a new private playlist
+    /// named `title` in the account. Nothing links the two afterwards: editing or deleting either leaves the other.
+    pub fn copy_local_to_youtube(&self, id: PlaylistId, title: String) {
+        let Some(key) = id.local_id() else { return };
+        let uris: Option<Vec<String>> = self
+            .local()
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == key)
+            .map(|playlist| playlist.tracks.iter().map(|track| track.uri.clone()).filter(|uri| video_id(uri).is_some()).collect());
+        let Some(uris) = uris else { return };
+        if uris.is_empty() {
+            self.notice(mf_i18n::t("This playlist has no YouTube Music songs to add"));
+            return;
+        }
+        let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
+        self.create_youtube_playlist(title, uris);
+    }
+
+    /// The account already has a playlist of this name (compared without case and outer spaces).
+    pub fn youtube_playlist_named(&self, title: &str) -> bool {
+        let title = title.trim().to_lowercase();
+        !title.is_empty() && lock(&self.yt).playlists.iter().any(|item| item.title.trim().to_lowercase() == title)
     }
 
     /// Local rows of the Library screen (`entries`), before sorting.
@@ -393,8 +419,13 @@ impl LibraryService {
 
     /// A new local playlist with these songs; returns its id (already saved and listed).
     pub fn create_local_playlist(&self, title: String, uris: Vec<String>, hint: Option<TrackItem>) -> PlaylistId {
-        let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
         let tracks = Self::local_rows(&uris, hint.as_ref());
+        self.create_local_playlist_of(title, tracks)
+    }
+
+    /// A local playlist of these songs as they are (title, artist, cover kept): an imported playlist.
+    pub fn create_local_playlist_of(&self, title: String, tracks: Vec<TrackItem>) -> PlaylistId {
+        let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
         let now = super::now_seconds();
         let id = {
             let mut state = self.local();
@@ -470,9 +501,10 @@ impl LibraryService {
 
     // --- sync to YouTube Music ---------------------------------------------------------------
 
-    /// The setting is on and YouTube Music is signed in.
+    /// Local playlists are no longer synced to YouTube Music on their own (the user copies one with "Add to YouTube
+    /// Music" instead), so the mirroring below never runs. The old setting is ignored.
     pub(super) fn local_sync_active(&self) -> bool {
-        self.settings.get_bool(SettingKey::LocalPlaylistSync) && lock(&self.yt).signed_in
+        false
     }
 
     /// Sync one playlist after `SYNC_DELAY`, unless another edit comes first (that one schedules its own).

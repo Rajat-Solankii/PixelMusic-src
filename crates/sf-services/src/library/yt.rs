@@ -30,10 +30,23 @@ pub struct ImportProgress {
     pub tracks: Vec<TrackItem>,
     /// "title · artist" of every song without a match
     pub missed: Vec<String>,
-    /// `youtube:playlist:<id>` of the playlist the import was saved to, "" when not saved
+    /// `local:playlist:<id>` of the local playlist the import was saved to, "" when nothing was found
     pub playlist_uri: String,
     /// translated failure, "" when none
     pub error_text: String,
+}
+
+/// The library's playlist list does not say which playlists the user may edit (only a playlist's own page does),
+/// so "Add to playlist" offered none of them: a playlist whose owner is the signed-in account is the user's own.
+fn mark_own_playlists(list: &mut [PlaylistItem], account_name: &str) {
+    let me = account_name.trim();
+    for item in list.iter_mut().filter(|item| item.playlist_id != LIKED_MUSIC) {
+        let owner = item.owner.trim();
+        if !me.is_empty() && owner.eq_ignore_ascii_case(me) {
+            item.can_edit = true;
+        }
+        tracing::debug!("youtube playlist {:?}: owner {:?}, editable {}", item.title, item.owner, item.can_edit);
+    }
 }
 
 #[derive(Default)]
@@ -41,7 +54,7 @@ pub(super) struct YtState {
     generation: u64,
     pub(super) signed_in: bool,
     loading: bool,
-    playlists: Vec<PlaylistItem>,
+    pub(super) playlists: Vec<PlaylistItem>,
     albums: Vec<AlbumItem>,
     artists: Vec<ArtistItem>,
     /// URIs of the songs in Liked Music
@@ -186,6 +199,7 @@ impl LibraryService {
         self.send([LibraryEvent::EntriesChanged]);
         self.spawn(move |service| async move {
             let yt = service.yt();
+            let me = service.auth.youtube_snapshot().account.map(|account| account.name).unwrap_or_default();
             let (playlists, albums, artists, liked) = tokio::join!(
                 yt.user_playlists(),
                 yt.library_all(LIKED_ALBUMS),
@@ -200,7 +214,10 @@ impl LibraryService {
                 }
                 state.loading = false;
                 match playlists {
-                    Ok(list) => state.playlists = list,
+                    Ok(mut list) => {
+                        mark_own_playlists(&mut list, &me);
+                        state.playlists = list
+                    }
                     Err(error) => failure = Some(error),
                 }
                 match albums {
@@ -819,13 +836,10 @@ impl LibraryService {
         self.yt_import.subscribe()
     }
 
-    /// Import a playlist (YouTube link or id, Spotify link, M3U or JSON text) into YouTube Music songs.
-    /// Progress in `watch_import`. `save`: also create a private YouTube Music playlist from the matches
-    /// (needs the account); otherwise the matched songs are only in the progress (to play or add).
-    pub fn import_playlist(&self, input: String, save: bool) {
-        if save && !self.yt_signed_in_or_notice() {
-            return;
-        }
+    /// Import a playlist (YouTube link or id, Spotify link, M3U or JSON text) into YouTube Music songs, saved as a
+    /// local playlist named `name` (the source's name when blank). Progress in `watch_import`. A local playlist
+    /// needs no account; with YouTube Music playlist sync on, it is mirrored to the account like any other.
+    pub fn import_playlist(&self, input: String, name: String) {
         self.cancel_import();
         self.yt_import.send_replace(ImportProgress { running: true, ..Default::default() });
         let me = self.me.clone();
@@ -852,16 +866,14 @@ impl LibraryService {
                 }
             };
             let mut saved = String::new();
-            let mut error_text = String::new();
-            if save && !found.tracks.is_empty() {
-                let videos: Vec<String> =
-                    found.tracks.iter().filter_map(|track| video_id(&track.uri)).map(str::to_owned).collect();
-                let title = if found.title.is_empty() { mf_i18n::t("Imported playlist") } else { found.title.clone() };
-                match yt.create_playlist(&title, &videos, false).await {
-                    Ok(id) => saved = playlist_uri(&id),
-                    Err(error) => error_text = error.to_string(),
-                }
+            if !found.tracks.is_empty() {
+                let title = [name.trim(), found.title.trim()]
+                    .into_iter()
+                    .find(|title| !title.is_empty())
+                    .map_or_else(|| mf_i18n::t("Imported playlist"), str::to_owned);
+                saved = service.create_local_playlist_of(title, found.tracks.clone()).as_str().to_owned();
             }
+            let error_text = String::new();
             let matched = found.tracks.len();
             service.yt_import.send_modify(|state| {
                 state.running = false;
@@ -874,9 +886,6 @@ impl LibraryService {
                 state.error_text = error_text;
             });
             service.notice(mf_i18n::tf("Found {0} of {1} songs", &[&matched, &found.total]));
-            if !saved.is_empty() {
-                service.refresh_youtube();
-            }
         });
         lock(&self.yt).import = Some(task.abort_handle());
     }

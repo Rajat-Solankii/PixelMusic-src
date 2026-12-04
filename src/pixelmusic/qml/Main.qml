@@ -420,8 +420,8 @@ Window {
                                 reset(name)
                                 return
                             }
-                            if (name === "settings") {      // startPage=settings:<category>
-                                reset("settings", { category: id })
+                            if (name === "settings") {      // startPage=settings:<category or section, e.g. filters>
+                                reset("settings", id !== "" ? { section: id } : undefined)
                                 return
                             }
                             if (name === "shelf") {         // startPage=shelf:<browseId> — a YouTube Music "see all" page
@@ -782,8 +782,23 @@ Window {
         } else if (id === "addqueue") {
             Player.addToQueue(track)
             snackbar.show(I18n.t("Added to queue"))
-        } else if (id === "dislike") {
-            Library.dislike(track)
+        } else if (id === "removequeue") {
+            Player.removeQueueRow(track.uid)
+        } else if (id === "notinterested" || id === "dislike") {
+            if (id === "dislike")
+                Library.dislike(track)
+            else
+                Library.notInterested(track)
+            // it leaves the queue as well: a queue row by its uid (the playing row skips to the next); the
+            // playing song chosen elsewhere is skipped
+            if (typeof track.uid === "number")
+                Player.removeQueueRow(track.uid)
+            // (a Spotify dislike skips it itself)
+            else if ((track.trackId ?? "") !== "" && track.trackId === Player.trackId
+                     && (id === "notinterested" || (track.uri ?? "").startsWith("youtube:")))
+                Player.next()
+            if (id === "dislike")
+                snackbar.show(I18n.t("Disliked"))
         } else if (id === "like") {
             Library.toggleLike(track)
         } else if (id === "save") {
@@ -851,6 +866,8 @@ Window {
     ImportPlaylistDialog {
         id: importPlaylistDialog
         z: 2100
+        // the imported local playlist, as the sidebar opens it
+        onOpenPlaylist: (uri, title) => router.reset("playlist", { playlistId: uri, playlistTitle: title, cover: "" })
     }
     // общий Client ID упёрся в лимит: как подключить своё приложение
     ApiLimitDialog {

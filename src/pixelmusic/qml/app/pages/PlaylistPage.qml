@@ -34,6 +34,10 @@ TrackListPage {
     readonly property bool collaborative: info.collaborative === true
     // a playlist kept on this computer (library/local.rs), mirrored to YouTube Music while the setting is on
     readonly property bool local: playlistId.startsWith("local:playlist:")
+    // the user's own YouTube Music playlist (Liked Music is not editable, so never deletable)
+    readonly property bool ownYouTube: playlistId.startsWith("youtube:") && canEdit
+    // "Delete playlist" rather than "Unfollow": owned on Spotify, kept on this computer, or made on YouTube Music
+    readonly property bool deletable: own || local || ownYouTube
     readonly property string uri: (info.uri ?? "") !== "" ? info.uri : (playlistId.startsWith("youtube:") || local ? playlistId : playlistId !== "" ? "spotify:playlist:" + playlistId : "")
     property bool panelOpen: false
     readonly property bool compactPanel: width < 760
@@ -191,7 +195,8 @@ TrackListPage {
             }
         }
         Rectangle {
-            visible: page.local
+            // "Local playlist" already says where it lives: no second "On this computer" label
+            visible: false
             implicitWidth: localRow.implicitWidth + 16
             implicitHeight: 28
             radius: 8
@@ -200,9 +205,9 @@ TrackListPage {
                 id: localRow
                 anchors.centerIn: parent
                 spacing: 4
-                readonly property bool synced: Settings.localPlaylistSync && Auth.youtubeSignedIn
-                Icon { name: localRow.synced ? "sync" : "computer"; size: 16; anchors.verticalCenter: parent.verticalCenter }
-                Label { text: localRow.synced ? I18n.t("Synced to YouTube Music") : I18n.t("On this computer"); type: "labelMedium"; color: Theme.fgSurfaceVariant; anchors.verticalCenter: parent.verticalCenter }
+                // kept here only: "Add to YouTube Music" (the ⋯ menu) makes a separate copy in the account
+                Icon { name: "computer"; size: 16; anchors.verticalCenter: parent.verticalCenter }
+                Label { text: I18n.t("On this computer"); type: "labelMedium"; color: Theme.fgSurfaceVariant; anchors.verticalCenter: parent.verticalCenter }
             }
         }
         Rectangle {
@@ -378,11 +383,20 @@ TrackListPage {
             items.push({ id: "edit", text: I18n.t("Edit playlist"), icon: "edit" })
         items.push({ id: "m3u", text: I18n.t("Export as M3U"), icon: "save",
                      enabled: !!page.model && page.model.count > 0 && !Extras.busy })
-        if (page.own)
+        // a local playlist: copy it into the YouTube Music account (once; the two stay separate)
+        if (page.local && Auth.youtubeSignedIn)
+            items.push({ id: "toYouTube", text: I18n.t("Add to YouTube Music"), icon: "playlist_add",
+                         enabled: !!page.model && page.model.count > 0 })
+        if (page.deletable)
             items.push({ separator: true }, { id: "delete", text: I18n.t("Delete playlist"), icon: "delete" })
         else if (page.info.followed === true)
             items.push({ separator: true }, { id: "unfollow", text: I18n.t("Unfollow"), icon: "remove_circle" })
         return items
+    }
+    ConfirmDialog { id: deleteDialog; z: 60 }
+    PlaylistNameDialog {
+        id: nameDialog
+        z: 60
     }
     Menu {
         id: plMenu
@@ -392,6 +406,12 @@ TrackListPage {
             if (id === "queue") {
                 Player.addUriToQueue(page.uri)
                 page.notify(I18n.t("Playlist added to queue"))
+            } else if (id === "toYouTube") {
+                // a playlist of that name in the account already: the user names the copy
+                if (Library.youtubePlaylistNamed(page.title))
+                    nameDialog.open(page.playlistId, page.title)
+                else
+                    Library.copyLocalToYouTube(page.playlistId, page.title)
             } else if (id === "pin") {
                 const was = Library.isPinned(page.uri)
                 Library.togglePin(page.uri)
@@ -403,6 +423,19 @@ TrackListPage {
                 if (folder !== "")
                     m3uDialog.selectedFile = folder + "/" + Extras.m3uFileName(page.title)
                 m3uDialog.open()
+            } else if (id === "delete" && page.ownYouTube) {
+                // deleted on YouTube Music it cannot come back: ask first, no Undo
+                deleteDialog.ask({
+                    icon: "delete",
+                    title: I18n.t("Delete “{0}”?", page.title),
+                    text: I18n.t("The playlist is deleted from your YouTube Music account. This can’t be undone."),
+                    action: I18n.t("Delete")
+                }, () => {
+                    Library.unfollowPlaylist(page.playlistId)
+                    page.notify(I18n.t("Playlist deleted"))
+                    if (page.router)
+                        page.router.back()
+                })
             } else if (id === "delete" || id === "unfollow") {
                 Library.unfollowPlaylist(page.playlistId)
                 page.notify(id === "delete" ? I18n.t("Playlist deleted") : I18n.t("Unfollowed “{0}”", page.title),
