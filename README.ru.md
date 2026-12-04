@@ -163,7 +163,7 @@ Pixel Music ставят вместо официального настольн�
 ```powershell
 git clone https://github.com/Rajat-Solankii/PixelMusic-src
 cd pixelmusic
-.\build_windows.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
+.\windows\build.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
 ```
 
 В `target\dist\` появятся `PixelMusic-<версия>-Setup.exe` и портативная папка `pixelmusic\`. Инсталлер ставит
@@ -174,7 +174,7 @@ cd pixelmusic
 ```bash
 git clone https://github.com/Rajat-Solankii/PixelMusic-src
 cd pixelmusic
-./install.sh
+./linux/install.sh
 ```
 
 Скрипт работает с apt, pacman, dnf и zypper. Сначала он показывает, какие системные пакеты поставит через
@@ -184,7 +184,7 @@ sudo, и ждёт подтверждения. Rust он ставит через 
 программу.
 
 ```bash
-./install.sh --uninstall   # убрать команду и значок; настройки, данные и вход остаются
+./linux/install.sh --uninstall   # убрать команду и значок; настройки, данные и вход остаются
 ```
 
 ### macOS
@@ -317,10 +317,10 @@ cxx-qt находит Qt по переменной `QMAKE` (путь к `qmake6`
 
 ```powershell
 python .github\scripts\install_qt.py --out C:\Qt\6.12.0\msvc2022_64   # если Qt ещё нет
-.\build_windows.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
+.\windows\build.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
 ```
 
-[`build_windows.ps1`](build_windows.ps1) запускает `cargo build --locked --release -p pixelmusic`, собирает
+[`windows/build.ps1`](windows/build.ps1) запускает `cargo build --locked --release -p pixelmusic`, собирает
 в `target\dist\pixelmusic\` exe, `qml\`, `assets\`, библиотеки Qt (через windeployqt) и рантайм MSVC, затем
 вызывает Inno Setup, если найдёт его. Если `-QtDir` не указан, скрипт ищет Qt в `$env:QTDIR`, рядом с
 `$env:QMAKE`, в `C:\Qt\6.12.0\msvc2022_64` и `~\Qt\6.12.0\msvc2022_64`.
@@ -337,7 +337,7 @@ python .github\scripts\install_qt.py --out C:\Qt\6.12.0\msvc2022_64   # если
 Для разработки без упаковки:
 
 ```powershell
-.\run_windows.bat --new-instance      # cargo run --release с найденным Qt; аргументы идут программе
+.\windows\run.bat --new-instance      # cargo run --release с найденным Qt; аргументы идут программе
 ```
 
 или вручную:
@@ -350,7 +350,7 @@ cargo run --locked -p pixelmusic
 
 ### Linux
 
-Проще всего запустить `./install.sh` (см. [Установка](#linux)). Вручную на Debian или Ubuntu:
+Проще всего запустить `./linux/install.sh` (см. [Установка](#linux)). Вручную на Debian или Ubuntu:
 
 ```bash
 sudo apt install build-essential pkg-config lld python3 7zip libasound2-dev libpulse-dev \
@@ -365,10 +365,10 @@ cargo run --locked --release -p pixelmusic
 В старых Ubuntu пакет `7zip` называется `p7zip-full`. На Arch: `sudo pacman -S base-devel lld alsa-lib libpulse 7zip`.
 cxx-qt не линкуется через GNU ld.bfd, нужен `lld`, `mold` или `gold`.
 
-AppImage и `tar.gz` собирает [`package_linux.sh`](.github/scripts/package_linux.sh), результат в `target/dist/`:
+AppImage и `tar.gz` собирает [`linux/package.sh`](linux/package.sh), результат в `target/dist/`:
 
 ```bash
-bash .github/scripts/package_linux.sh 0.1.0
+bash linux/package.sh 0.1.0
 ```
 
 ### macOS (экспериментально)
@@ -378,7 +378,7 @@ brew install sevenzip
 python3 .github/scripts/install_qt.py --host mac --out ~/Qt/6.12.0/macos
 export QMAKE=~/Qt/6.12.0/macos/bin/qmake6
 cargo build --locked --release -p pixelmusic
-bash .github/scripts/package_macos.sh 0.1.0   # target/dist/PixelMusic.app и .dmg
+bash macos/package.sh 0.1.0   # target/dist/PixelMusic.app и .dmg
 ```
 
 ### Ключи запуска и переменные

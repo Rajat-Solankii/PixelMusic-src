@@ -88,6 +88,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "PixelMusic"
       VALUE "ProductName", "PixelMusic"
+      VALUE "CompanyName", "Rajat-Solankii"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
       VALUE "OriginalFilename", "pixelmusic.exe"

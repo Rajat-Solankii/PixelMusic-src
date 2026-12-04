@@ -110,4 +110,4 @@ catalogs with `windeployqt --translations ru,pt`; English needs none.
 4. `src/pixelmusic/qml/Md3/I18n.qml`: map the code in `lang`, `_dictOf` and `_cur`, add a plural rule and a `_loc`
    block.
 5. Settings page: add the option to the Language button group (labels are written in their own language).
-6. Deploy Qt's catalogs: add the code to `--translations` in `build_windows.ps1`.
+6. Deploy Qt's catalogs: add the code to `--translations` in `windows/build.ps1`.

@@ -8,7 +8,7 @@
     2. cargo build --release -p pixelmusic (or -CargoProfile debug).
     3. Assembles target\dist\pixelmusic\: pixelmusic.exe, qml\ (src\pixelmusic\qml), assets\ (fonts,
        icons), Qt through windeployqt --qmldir, the MSVC runtime.
-    4. Builds the Pixel Music installer (installer\windows\Setup.cs, compiled with the csc.exe of the .NET
+    4. Builds the Pixel Music installer (windows\installer\Setup.cs, compiled with the csc.exe of the .NET
        Framework that ships with Windows; the app folder rides inside as payload.zip)
        -> target\dist\PixelMusic-<version>-Setup.exe, and its uninstaller.
     5. Also builds the previous Inno Setup installer -> target\dist\PixelMusic-<version>-Setup-inno.exe
@@ -63,7 +63,8 @@ $AppName = "Pixel Music"
 $ExeName = "pixelmusic.exe"
 $FilePrefix = "PixelMusic"
 
-$ProjectRoot = $PSScriptRoot
+# this script lives in windows\; the repository root is one level up
+$ProjectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $OutDir) { $OutDir = Join-Path $ProjectRoot "target\dist" }
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 $Stage = Join-Path $OutDir "pixelmusic"
@@ -196,9 +197,9 @@ if ($SkipInstaller) {
     exit 0
 }
 
-# ─── 4. Pixel Music installer (installer\windows\Setup.cs) ────────────────────
+# ─── 4. Pixel Music installer (windows\installer\Setup.cs) ────────────────────
 Write-Step "Building the Pixel Music installer"
-$installerSrc = Join-Path $ProjectRoot "installer\windows"
+$installerSrc = Join-Path $PSScriptRoot "installer"
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { Abort "csc.exe of .NET Framework 4 not found: $csc" }
 $work = Join-Path $OutDir "installer-work"
@@ -266,7 +267,7 @@ Write-Step "Building the Inno Setup installer"
 $numVersion = ($Version -split '[-+]')[0]
 # "-Setup-inno.exe": the in-app updater picks the asset ending in "-setup.exe", which is the new installer
 $innoBase = "$FilePrefix-$Version-Setup-inno"
-& $iscc "/Qp" "/DAppVersion=$Version" "/DAppNumVersion=$numVersion" "/DDistDir=$Stage" "/O$OutDir" "/F$innoBase" (Join-Path $ProjectRoot "pixelmusic.iss")
+& $iscc "/Qp" "/DAppVersion=$Version" "/DAppNumVersion=$numVersion" "/DDistDir=$Stage" "/O$OutDir" "/F$innoBase" (Join-Path $PSScriptRoot "pixelmusic.iss")
 if ($LASTEXITCODE -ne 0) { Abort "Inno Setup failed with exit code $LASTEXITCODE" }
 
 $innoExe = Join-Path $OutDir "$innoBase.exe"

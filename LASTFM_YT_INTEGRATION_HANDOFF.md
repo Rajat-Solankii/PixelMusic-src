@@ -3,7 +3,7 @@
 Pixel Music: Rust + Qt 6.12 QML desktop music player (YouTube Music, Last.fm), own Md3 component library in
 `src/pixelmusic/qml/Md3`. The user ports the look of their Android app (PixelPlayer/SoundWave) to desktop in
 Material 3 Expressive, colours from the dynamic `Theme.*` roles, dark + light mode.
-Qt: `C:\Qt\6.12.0\msvc2022_64`. Run from source: `run_windows.bat`. qmllint:
+Qt: `C:\Qt\6.12.0\msvc2022_64`. Run from source: `windows/run.bat`. qmllint:
 `C:/Qt/6.12.0/msvc2022_64/bin/qmllint.exe -I src/pixelmusic/qml <file>` (baseline noise: `[missing-property]` on
 Theme.motion/shape, `[unqualified]`, `[import]` of PixelMusic.Core — only other categories matter).
 Runtime QML errors are only visible with `QT_FORCE_STDERR_LOGGING=1` (qmllint misses e.g. a `Behavior` on a
@@ -62,5 +62,5 @@ Nothing is committed; don't commit unless asked. Many uncommitted edits in the t
 - Every icon name must exist in `src/pixelmusic/assets/fonts/icons.json` (subset font; e.g. `cloud`, `expand_less`,
   `trending_up` are missing).
 - Done = qmllint clean (beyond baseline), `cargo check`/tests pass for changed crates, app builds and runs via
-  `run_windows.bat`, screenshots of the new page in dark + light.
+  `windows/run.bat`, screenshots of the new page in dark + light.
 - The user's standing rule: at ~50–55 % context, write an md handover like this one and continue in a new session.

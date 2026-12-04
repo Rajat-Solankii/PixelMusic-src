@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs PixelMusic from source on Linux: cargo run --release with Qt 6
-# Arguments are passed to the app: ./run_linux.sh --new-instance --light
+# Arguments are passed to the app: linux/run.sh --new-instance --light
 set -euo pipefail
 
 # Ensure Cargo/Rust is in PATH
@@ -47,7 +47,7 @@ if [ -n "$QT_LIBS" ] && [ -d "$QT_LIBS" ]; then
     export LD_LIBRARY_PATH="$QT_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 PROFILE="--release"

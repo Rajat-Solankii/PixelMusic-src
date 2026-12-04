@@ -34,5 +34,5 @@ Music"** ("Sync local playlist edits back to your YouTube Music account").
   `cargo test -p sf-services -p mf-platform -p md3-model`.
 
 ## Done means
-qmllint clean (baseline aside), cargo check/tests pass, the app builds and runs via `run_windows.bat`, a dark + light
+qmllint clean (baseline aside), cargo check/tests pass, the app builds and runs via `windows/run.bat`, a dark + light
 screenshot of a local playlist in Library, and the switch on the Last.fm page really drives the sync.

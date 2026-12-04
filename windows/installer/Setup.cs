@@ -13,9 +13,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+// file properties (Details tab) of Setup.exe and Uninstall.exe
+[assembly: AssemblyCompany("Rajat-Solankii")]
+[assembly: AssemblyProduct("PixelMusic")]
+
 // Pixel Music setup and uninstaller. One window drawn entirely by this file (no stock WinForms controls except
 // the folder text box), in the colours of the Pixel Music logo. The approach comes from SoundWave's installer:
-// built with the .NET Framework C# 5 compiler that ships with Windows (build_windows.ps1), so no newer language
+// built with the .NET Framework C# 5 compiler that ships with Windows (windows/build.ps1), so no newer language
 // features here. The same file builds both programs:
 //   Setup:      csc /resource: payload.zip, Uninstall.exe, logo.png, version.txt
 //   Uninstall:  csc /define:UNINSTALLER /resource: logo.png, version.txt
@@ -46,7 +50,7 @@ namespace PixelMusic.Installer
         // take the Start-menu shortcut's name), Installed apps. The install folder keeps AppName so updates find it.
         private const string ShownName = "PixelMusic";
         private const string ExeName = "pixelmusic.exe";
-        private const string Publisher = "Ian Shul Yadav";
+        private const string Publisher = "Rajat-Solankii";
         // the Inno Setup AppId of pixelmusic.iss: one "Installed apps" entry whichever installer was used
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{A5260B19-41AE-4D9D-9841-204E686F2ADD}_is1";
         // the taskbar / notification identity the app sets for itself (AppUserModelID on its shortcuts)

@@ -166,7 +166,7 @@ the app and the installer:
 ```powershell
 git clone https://github.com/Rajat-Solankii/PixelMusic-src
 cd pixelmusic
-.\build_windows.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
+.\windows\build.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
 ```
 
 `target\dist\` will contain `PixelMusic-<version>-Setup.exe` and a portable `pixelmusic\` folder. The installer
@@ -177,7 +177,7 @@ does not need administrator rights and installs into `%LocalAppData%\Programs\Pi
 ```bash
 git clone https://github.com/Rajat-Solankii/PixelMusic-src
 cd pixelmusic
-./install.sh
+./linux/install.sh
 ```
 
 The script works with apt, pacman, dnf and zypper. It first shows which system packages it will install with
@@ -187,7 +187,7 @@ minutes; after that you get the `~/.local/bin/pixelmusic` command and an entry i
 the script again updates the app.
 
 ```bash
-./install.sh --uninstall   # remove the command and the menu entry; settings, data and sign-in are kept
+./linux/install.sh --uninstall   # remove the command and the menu entry; settings, data and sign-in are kept
 ```
 
 ### macOS
@@ -310,6 +310,21 @@ cxx-qt finds Qt through the `QMAKE` variable (the path to `qmake6`). The built a
 Build with `--locked`. `Cargo.lock` pins `vergen 9.0.6`; version 9.1 breaks the `librespot-core` build script.
 Do not run `cargo update` without `-p`.
 
+### Repository layout by OS
+
+One repository builds the app for every OS. The app's code in `crates/` and `src/` is shared by all of them;
+where an OS needs its own behaviour, the code handles it with `#[cfg(...)]` (Rust) or `#ifdef` (C++). Only the
+scripts that build, run and package the app are per OS, and each OS keeps them in its own folder:
+
+| Folder | Contents |
+|---|---|
+| [`windows/`](windows) | `build.ps1` (exe, portable folder, installers), `run.bat` (run from source), `pixelmusic.iss` (Inno Setup), `installer/` (the Pixel Music installer, `Setup.cs`) |
+| [`linux/`](linux) | `install.sh` (build and install for the current user), `run.sh` (run from source), `package.sh` (AppImage and `tar.gz`) |
+| [`macos/`](macos) | `run.sh` (run from source), `package.sh` (`.app` and `.dmg`) |
+
+Run every script from the repository root (for example `.\windows\build.ps1` or `./linux/run.sh`); they find the
+root themselves. Icons (`pixelmusic.ico`, `pixelmusic.png`) stay in the root because more than one OS uses them.
+
 ### Windows
 
 You need [Build Tools for Visual Studio 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with
@@ -318,10 +333,10 @@ installer, [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JR
 
 ```powershell
 python .github\scripts\install_qt.py --out C:\Qt\6.12.0\msvc2022_64   # if Qt is not installed yet
-.\build_windows.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
+.\windows\build.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64
 ```
 
-[`build_windows.ps1`](build_windows.ps1) runs `cargo build --locked --release -p pixelmusic`, assembles the exe,
+[`windows/build.ps1`](windows/build.ps1) runs `cargo build --locked --release -p pixelmusic`, assembles the exe,
 `qml\`, `assets\`, the Qt libraries (through windeployqt) and the MSVC runtime in `target\dist\pixelmusic\`, then
 calls Inno Setup if it finds it. Without `-QtDir`, the script looks for Qt in `$env:QTDIR`, next to
 `$env:QMAKE`, in `C:\Qt\6.12.0\msvc2022_64` and in `~\Qt\6.12.0\msvc2022_64`.
@@ -338,7 +353,7 @@ calls Inno Setup if it finds it. Without `-QtDir`, the script looks for Qt in `$
 For development without packaging:
 
 ```powershell
-.\run_windows.bat --new-instance      # cargo run --release with the Qt it finds; arguments go to the app
+.\windows\run.bat --new-instance      # cargo run --release with the Qt it finds; arguments go to the app
 ```
 
 or by hand:
@@ -351,7 +366,7 @@ cargo run --locked -p pixelmusic
 
 ### Linux
 
-The easiest way is `./install.sh` (see [Installation](#linux)). By hand on Debian or Ubuntu:
+The easiest way is `./linux/install.sh` (see [Installation](#linux)). By hand on Debian or Ubuntu:
 
 ```bash
 sudo apt install build-essential pkg-config lld python3 7zip libasound2-dev libpulse-dev \
@@ -363,15 +378,17 @@ export QMAKE=~/Qt/6.12.0/gcc_64/bin/qmake6 LD_LIBRARY_PATH=~/Qt/6.12.0/gcc_64/li
 cargo run --locked --release -p pixelmusic
 ```
 
+Or let [`linux/run.sh`](linux/run.sh) find Qt 6 and do the same: `./linux/run.sh --new-instance`.
+
 On older Ubuntu releases the `7zip` package is called `p7zip-full`. On Arch:
 `sudo pacman -S base-devel lld alsa-lib libpulse 7zip`. cxx-qt does not link with GNU ld.bfd; you need `lld`,
 `mold` or `gold`.
 
-The AppImage and `tar.gz` are built by [`package_linux.sh`](.github/scripts/package_linux.sh); the output goes to
+The AppImage and `tar.gz` are built by [`linux/package.sh`](linux/package.sh); the output goes to
 `target/dist/`:
 
 ```bash
-bash .github/scripts/package_linux.sh 0.1.0
+bash linux/package.sh 0.1.0
 ```
 
 ### macOS (experimental)
@@ -381,7 +398,8 @@ brew install sevenzip
 python3 .github/scripts/install_qt.py --host mac --out ~/Qt/6.12.0/macos
 export QMAKE=~/Qt/6.12.0/macos/bin/qmake6
 cargo build --locked --release -p pixelmusic
-bash .github/scripts/package_macos.sh 0.1.0   # target/dist/PixelMusic.app and .dmg
+bash macos/package.sh 0.1.0   # target/dist/PixelMusic.app and .dmg
+./macos/run.sh --new-instance # or just run from source with the Qt it finds
 ```
 
 ### Command-line flags and variables

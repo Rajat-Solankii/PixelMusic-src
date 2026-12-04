@@ -11,8 +11,8 @@ Expressive, coloured from the app's dynamic theme (`Theme.*` roles), dark and li
   `ShelfPage.qml` (kind "moods", items `{kind:"browse", title, browseId, browseParams}`); Rust
   `sf-services/src/home/yt.rs` `youtube_browse` routes FEmusic_charts / FEmusic_moods_and_genres.
 - Recently played pills: grey covers now use surfaceContainerHighest/onSurface (`mf-theme/src/lib.rs` `cover_tones`).
-- Release build was produced once (`build_windows.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64 -Portable` → `target\dist`).
-  Run from source: `run_windows.bat`.
+- Release build was produced once (`windows/build.ps1 -QtDir C:\Qt\6.12.0\msvc2022_64 -Portable` → `target\dist`).
+  Run from source: `windows/run.bat`.
 
 ## Target layout (top to bottom)
 1. **Connected Accounts** summary card (surfaceContainerHigh, extraLarge radius): title, one-line description,
@@ -51,5 +51,5 @@ Expressive, coloured from the app's dynamic theme (`Theme.*` roles), dark and li
 ## Checks
 - `C:/Qt/6.12.0/msvc2022_64/bin/qmllint.exe -I src/pixelmusic/qml <file>` for syntax.
 - Icons must exist in `src/pixelmusic/assets/fonts/icons.json` (subset font) — e.g. `trending_up` is missing.
-- `cargo check -p sf-services`, `cargo test -p mf-theme`; build + run with `run_windows.bat`.
+- `cargo check -p sf-services`, `cargo test -p mf-theme`; build + run with `windows/run.bat`.
 - Nothing is committed; don't commit unless asked.

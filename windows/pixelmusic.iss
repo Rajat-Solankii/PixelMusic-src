@@ -1,6 +1,7 @@
 ﻿; Inno Setup script for Pixel Music (Rust + Qt 6)
-; Built from build_windows.ps1:
-;   ISCC /DAppVersion=0.1.0 /DDistDir=target\dist\pixelmusic /Otarget\dist pixelmusic.iss
+; Built from windows\build.ps1 (run from the repository root):
+;   ISCC /DAppVersion=0.1.0 /DDistDir=target\dist\pixelmusic /Otarget\dist windows\pixelmusic.iss
+; SourceDir=.. below makes relative paths (LICENSE, pixelmusic.ico, target\dist) resolve from the repository root.
 ; Output: target\dist\PixelMusic-<version>-Setup.exe
 ; Per-user install (no UAC) into %LocalAppData%\Programs\PixelMusic
 
@@ -16,14 +17,15 @@
 #ifndef AppNumVersion
   #define AppNumVersion AppVersion
 #endif
-; folder assembled by build_windows.ps1: pixelmusic.exe, qml\, assets\, Qt, MSVC runtime
+; folder assembled by windows\build.ps1: pixelmusic.exe, qml\, assets\, Qt, MSVC runtime
 #ifndef DistDir
   #define DistDir "target\dist\pixelmusic"
 #endif
-#define AppPublisher "Ian Shul Yadav"
+#define AppPublisher "Rajat-Solankii"
 #define AppExeName "pixelmusic.exe"
 
 [Setup]
+SourceDir=..
 LicenseFile=LICENSE
 ; Do not change AppId: a new version installs over the old one by it. Does not collide with YaMusic (yamusic-md3).
 AppId={{A5260B19-41AE-4D9D-9841-204E686F2ADD}
@@ -33,6 +35,7 @@ AppVerName={#ShownName} {#AppVersion}
 AppPublisher={#AppPublisher}
 VersionInfoVersion={#AppNumVersion}
 VersionInfoProductName={#ShownName}
+VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#ShownName} - music player for YouTube Music, Monochrome and JioSaavn
 ; Per-user install, no UAC
 DefaultDirName={localappdata}\Programs\{#AppName}

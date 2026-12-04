@@ -99,7 +99,7 @@ Test on clean machines or VMs that have never had Qt, Visual Studio or Rust inst
 ### 4. Legal
 
 - [ ] GPL-3.0: the release links to the exact source (the tag), and `LICENSE`, `NOTICE` and `LICENSES\` ship
-      with the app. **Open gap:** `build_windows.ps1` does not copy `NOTICE` or `LICENSES\` into
+      with the app. **Open gap:** `windows/build.ps1` does not copy `NOTICE` or `LICENSES\` into
       `target\dist\pixelmusic\` yet (only the old Inno installer shows `LICENSE`); add them before the first stable.
 - [ ] Third-party notices are complete: Qt (LGPL), librespot, fonts (OFL), Material Symbols (Apache 2.0) and any
       dependency added since the last stable.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Linux packaging: AppDir -> AppImage (linuxdeploy + linuxdeploy-plugin-qt) plus a tar.gz of the same AppDir.
 #
-#   QMAKE=~/Qt/6.12.0/gcc_64/bin/qmake6 .github/scripts/package_linux.sh 0.1.0
+#   QMAKE=~/Qt/6.12.0/gcc_64/bin/qmake6 linux/package.sh 0.1.0
 #
 # Layout: usr/bin/pixelmusic, usr/bin/qml (application QML - the shell looks for <exe>/qml), usr/bin/assets,
 # Qt and its QML modules in usr/lib, usr/plugins, usr/qml (qt.conf is written by the plugin). libasound and
@@ -9,8 +9,8 @@
 # Output goes to target/dist.
 set -euo pipefail
 
-VERSION="${1:?usage: package_linux.sh VERSION}"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+VERSION="${1:?usage: linux/package.sh VERSION}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXE="${PIXELMUSIC_EXE:-$ROOT/target/release/pixelmusic}"
 OUT="$ROOT/target/dist"
 APPDIR="$OUT/AppDir"

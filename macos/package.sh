@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # macOS packaging: PixelMusic.app + .dmg via macdeployqt.
 #
-#   QMAKE=~/Qt/6.12.0/macos/bin/qmake6 .github/scripts/package_macos.sh 0.1.0
+#   QMAKE=~/Qt/6.12.0/macos/bin/qmake6 macos/package.sh 0.1.0
 #
 # Contents/MacOS: pixelmusic, qml/, assets/ (the shell looks for <exe>/qml). Audio is librespot/cpal
 # (CoreAudio) inside the executable, there are no external player libraries. The .icns icon is built
 # from pixelmusic.png (512 px). The dmg name carries the architecture of the built executable.
 set -euo pipefail
 
-VERSION="${1:?usage: package_macos.sh VERSION}"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+VERSION="${1:?usage: macos/package.sh VERSION}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXE="${PIXELMUSIC_EXE:-$ROOT/target/release/pixelmusic}"
 OUT="$ROOT/target/dist"
 APP="$OUT/PixelMusic.app"
