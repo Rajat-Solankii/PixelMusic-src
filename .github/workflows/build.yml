@@ -110,7 +110,7 @@ jobs:
 
       - name: Build, windeployqt, installer
         shell: pwsh
-        run: ./build_windows.ps1 -QtDir $env:QTDIR -Version $env:VERSION -Portable
+        run: ./windows/build.ps1 -QtDir $env:QTDIR -Version $env:VERSION -Portable
 
       - name: Smoke test (window screenshot)
         # informational: a failed launch check must not hold back the packages
@@ -223,7 +223,7 @@ jobs:
           cargo test --locked --release --workspace
 
       - name: Package AppImage and tar.gz
-        run: bash .github/scripts/package_linux.sh "$VERSION"
+        run: bash linux/package.sh "$VERSION"
 
       - name: Smoke test (window screenshot)
         # informational: a failed launch check must not hold back the packages
@@ -303,12 +303,12 @@ jobs:
         env:
           PIXELMUSIC_ARCH: x86_64
           PIXELMUSIC_EXE: ${{ github.workspace }}/target/x86_64-apple-darwin/release/pixelmusic
-        run: bash .github/scripts/package_macos.sh "$VERSION"
+        run: bash macos/package.sh "$VERSION"
 
       - name: Package dmg (arm64)
         env:
           PIXELMUSIC_ARCH: arm64
-        run: bash .github/scripts/package_macos.sh "$VERSION"
+        run: bash macos/package.sh "$VERSION"
 
       - name: Smoke test (window screenshot)
         # informational: a failed launch check must not hold back the packages
@@ -331,3 +331,44 @@ jobs:
           name: pixelmusic-macos
           path: target/dist/*.dmg
           if-no-files-found: error
+
+  # Posts a push to main to the Telegram channel: the commits, each platform's result, and the built files
+  # (Telegram bots upload up to 50 MB each; bigger ones are linked). Only a push to main posts: manual runs,
+  # pull requests and release tags never do. Needs the repository secrets TELEGRAM_BOT_TOKEN and
+  # TELEGRAM_CHAT_ID; without them it does nothing. Runs when a build failed too.
+  telegram:
+    name: Post to Telegram
+    needs: [meta, windows, linux, macos]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check the Telegram secrets
+        id: secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set; nothing is posted"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.secrets.outputs.ready == 'true'
+      - uses: actions/download-artifact@v8
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          pattern: pixelmusic-*
+          path: dist
+          merge-multiple: true
+      - name: Post
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          RESULT_WINDOWS: ${{ needs.windows.result }}
+          RESULT_LINUX: ${{ needs.linux.result }}
+          RESULT_MACOS: ${{ needs.macos.result }}
+        run: bash .github/scripts/telegram_post.sh dist

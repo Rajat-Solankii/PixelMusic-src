@@ -8,7 +8,8 @@
 set -euo pipefail
 
 DIST="${1:-dist}"
-API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
+# TELEGRAM_API: another server in place of Telegram's (local tests only)
+API="${TELEGRAM_API:-https://api.telegram.org}/bot${TELEGRAM_BOT_TOKEN}"
 LIMIT=$((50 * 1024 * 1024))
 RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 COMMIT_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
