@@ -68,9 +68,8 @@ jobs:
   windows:
     name: Windows x86_64
     needs: meta
-    # Own runner for pushes and tags; pull requests (possibly from forks) never reach it.
-    # Set the repository variable USE_SELF_HOSTED=false to build in the cloud while that machine is off.
-    runs-on: ${{ (github.event_name != 'pull_request' && vars.USE_SELF_HOSTED != 'false') && fromJSON('["self-hosted","Windows","pixelmusic"]') || 'windows-latest' }}
+    # GitHub's own Windows machines, like Linux and macOS: no self-hosted runner to keep online
+    runs-on: windows-latest
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.meta.outputs.version }}
