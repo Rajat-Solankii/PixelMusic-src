@@ -1,5 +1,6 @@
-//! Stream resolution (`StreamResolver.kt`): `POST player` for a video, then the best `audio/mp4` format (AAC, itag
-//! 140 usually; symphonia has no Opus decoder).
+//! Stream resolution (`StreamResolver.kt`): `POST player` for a video, then the best playable audio format —
+//! preferring Opus in WebM (`audio/webm; codecs="opus"`, itag 251/774 usually) and falling back to `audio/mp4`
+//! (AAC, itag 140 usually) when Opus is unavailable or only offered at a lower quality tier.
 //!
 //! Tier 1 is the signed-out clients (the anonymous visitor id, never the account's) without a PO token: every
 //! `ANDROID_VR` build, then iOS, as the Android app's `STREAM_FALLBACK_CLIENTS` does; a bot check first gets a fresh
@@ -418,8 +419,43 @@ impl Ciphered {
     }
 }
 
-/// The stream a player response offers: the best direct `audio/mp4` format (nearest 64 kbps with
-/// `data_saver`), described with the response's video details.
+fn split_mime(mime_type: &str) -> (&str, &str) {
+    match mime_type.split_once(';') {
+        Some((mime, rest)) => {
+            let codecs = rest
+                .split(';')
+                .find_map(|part| part.trim().strip_prefix("codecs="))
+                .unwrap_or(rest.trim())
+                .trim_matches('"');
+            (mime.trim(), codecs)
+        }
+        None => (mime_type.trim(), ""),
+    }
+}
+
+fn is_opus(format: &Value) -> bool {
+    let Some(mime_type) = format["mimeType"].as_str() else { return false };
+    split_mime(mime_type).1.eq_ignore_ascii_case("opus")
+}
+
+fn is_supported_audio(format: &Value) -> bool {
+    let Some(mime_type) = format["mimeType"].as_str() else { return false };
+    let (mime, codecs) = split_mime(mime_type);
+    mime.starts_with("audio/mp4") || (mime.starts_with("audio/webm") && codecs.eq_ignore_ascii_case("opus"))
+}
+
+fn audio_quality_rank(format: &Value) -> u8 {
+    match format["audioQuality"].as_str() {
+        Some("AUDIO_QUALITY_HIGH") => 3,
+        Some("AUDIO_QUALITY_MEDIUM") => 2,
+        Some("AUDIO_QUALITY_LOW") => 1,
+        _ => 0,
+    }
+}
+
+/// The stream a player response offers: the best direct Opus (`audio/webm`) or `audio/mp4` format (preferring
+/// Opus within the same quality tier; nearest 64 kbps with `data_saver`), described with the response's video
+/// details.
 pub fn parse_player(
     response: &Value,
     preset: &ClientPreset,
@@ -454,26 +490,21 @@ pub fn choose(
     let formats = response["streamingData"]["adaptiveFormats"].as_array().ok_or_else(no_stream)?;
     let cipher_of = |format: &Value| format["signatureCipher"].as_str().or(format["cipher"].as_str()).and_then(Ciphered::parse);
     let playable = formats.iter().filter(|format| {
-        format["mimeType"].as_str().is_some_and(|mime| mime.starts_with("audio/mp4"))
+        is_supported_audio(format)
             && (format["url"].as_str().is_some_and(|url| !url.is_empty()) || (ciphered && cipher_of(format).is_some()))
     });
     let bitrate = |format: &&Value| format["bitrate"].as_i64().unwrap_or(0);
     let chosen = if data_saver {
-        playable.min_by_key(|format| (bitrate(format) - DATA_SAVER_BPS).abs())
+        playable.min_by_key(|format| ((bitrate(format) - DATA_SAVER_BPS).abs(), !is_opus(format)))
     } else {
-        playable.max_by_key(bitrate)
+        playable.max_by_key(|format| (audio_quality_rank(format), is_opus(format), bitrate(format)))
     }
     .ok_or_else(no_stream)?;
 
     let details = &response["videoDetails"];
     let mime_type = chosen["mimeType"].as_str().unwrap_or_default();
-    let (mime, codecs) = match mime_type.split_once(';') {
-        Some((mime, rest)) => {
-            let codecs = rest.trim().strip_prefix("codecs=").unwrap_or(rest.trim()).trim_matches('"');
-            (mime.trim().to_owned(), codecs.to_owned())
-        }
-        None => (mime_type.to_owned(), String::new()),
-    };
+    let (mime, codecs) = split_mime(mime_type);
+    let (mime, codecs) = (mime.to_owned(), codecs.to_owned());
     let number = |value: &Value| value.as_i64().or_else(|| value.as_str().and_then(|text| text.parse().ok()));
     let duration_ms = number(&chosen["approxDurationMs"])
         .or_else(|| number(&details["lengthSeconds"]).map(|seconds| seconds * 1000))
@@ -920,13 +951,13 @@ mod tests {
     }
 
     #[test]
-    fn picks_the_aac_stream() {
+    fn picks_the_opus_stream_over_aac() {
         let stream = parse_player(&android_vr_response(), &ANDROID_VR, false).unwrap();
-        assert_eq!(stream.itag, 140);
-        assert_eq!(stream.mime, "audio/mp4");
-        assert_eq!(stream.codecs, "mp4a.40.2");
-        assert_eq!(stream.bitrate, 129_482);
-        assert_eq!(stream.content_length, Some(5_690_120));
+        assert_eq!(stream.itag, 251);
+        assert_eq!(stream.mime, "audio/webm");
+        assert_eq!(stream.codecs, "opus");
+        assert_eq!(stream.bitrate, 154_238);
+        assert_eq!(stream.content_length, Some(5_829_104));
         assert_eq!(stream.duration_ms, 355_000);
         assert_eq!(stream.loudness_db, Some(-3.2));
         assert_eq!(stream.video_id, "fJ9rUzIMcZQ");
@@ -935,7 +966,35 @@ mod tests {
         assert_eq!(stream.source, "ANDROID_VR");
         assert_eq!(stream.user_agent, ANDROID_VR.user_agent);
         assert!(stream.url.starts_with("https://rr1---sn-4g5ednls.googlevideo.com/videoplayback?"));
+        assert_eq!(stream.codec_label(), "OPUS 154");
+        assert_eq!(stream.quality_label(), "OPUS · 154 kbps");
+    }
+
+    #[test]
+    fn falls_back_to_aac_and_prefers_opus_within_a_tier() {
+        // AAC only: falls back to itag 140
+        let mut response = android_vr_response();
+        response["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().retain(|f| f["itag"] == 140);
+        let stream = parse_player(&response, &ANDROID_VR, false).unwrap();
+        assert_eq!(stream.itag, 140);
         assert_eq!(stream.codec_label(), "AAC 129");
+
+        // Same quality tier, VBR Opus slightly below CBR AAC: still prefers Opus
+        let mut response = android_vr_response();
+        response["streamingData"]["adaptiveFormats"][0]["bitrate"] = json!(118_000);
+        assert_eq!(parse_player(&response, &ANDROID_VR, false).unwrap().itag, 251);
+
+        // Low-quality Opus only alongside medium AAC: picks medium AAC
+        let mut response = android_vr_response();
+        response["streamingData"]["adaptiveFormats"][0]["itag"] = json!(249);
+        response["streamingData"]["adaptiveFormats"][0]["audioQuality"] = json!("AUDIO_QUALITY_LOW");
+        response["streamingData"]["adaptiveFormats"][0]["bitrate"] = json!(50_000);
+        assert_eq!(parse_player(&response, &ANDROID_VR, false).unwrap().itag, 140);
+
+        // Non-Opus WebM (legacy Vorbis) is ignored
+        let mut response = android_vr_response();
+        response["streamingData"]["adaptiveFormats"][0]["mimeType"] = json!("audio/webm; codecs=\"vorbis\"");
+        assert_eq!(parse_player(&response, &ANDROID_VR, false).unwrap().itag, 140);
     }
 
     #[test]
@@ -945,9 +1004,15 @@ mod tests {
         let mut low = formats[1].clone();
         low["itag"] = json!(139);
         low["bitrate"] = json!(50_000);
+        let mut low_opus = formats[0].clone();
+        low_opus["itag"] = json!(249);
+        low_opus["bitrate"] = json!(50_000);
         formats.push(low);
         assert_eq!(parse_player(&response, &ANDROID_VR, true).unwrap().itag, 139);
-        assert_eq!(parse_player(&response, &ANDROID_VR, false).unwrap().itag, 140);
+        // an Opus format equally close to 64 kbps wins the tie
+        response["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().push(low_opus);
+        assert_eq!(parse_player(&response, &ANDROID_VR, true).unwrap().itag, 249);
+        assert_eq!(parse_player(&response, &ANDROID_VR, false).unwrap().itag, 251);
     }
 
     #[test]
@@ -959,10 +1024,10 @@ mod tests {
 
     #[test]
     fn ciphered_formats_come_with_their_cipher_for_the_web_tier() {
-        let mut response = fixture("player_response_web_remix.json");
-        response["streamingData"]["adaptiveFormats"][0]["mimeType"] = json!("audio/mp4; codecs=\"mp4a.40.2\"");
+        let response = fixture("player_response_web_remix.json");
         let (stream, cipher) = choose(&response, &WEB_REMIX, false, true).unwrap();
         assert!(stream.url.is_empty());
+        assert_eq!((stream.itag, stream.mime.as_str(), stream.codecs.as_str()), (251, "audio/webm", "opus"));
         let cipher = cipher.expect("cipher");
         assert_eq!(cipher.sp, "sig");
         assert_eq!(cipher.s, "mR3k...cipher_sig...");

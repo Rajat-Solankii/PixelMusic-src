@@ -1,7 +1,7 @@
 //! YouTube Music playback on this computer, beside librespot: a resolved stream URL is downloaded in ranged
-//! chunks (`download`), decoded in-process with symphonia (`decode`: AAC in MP4, YouTube's itag 140) and
-//! written to the same output chain librespot uses — `RodioSink` behind `Tapped` (EQ, limiter, level tap,
-//! volume ramp) — by a thread of its own (`player`).
+//! chunks (`download`), decoded in-process (`decode`: Opus in WebM via rusty-opus, AAC in MP4 and FLAC via
+//! symphonia) and written to the same output chain librespot uses — `RodioSink` behind `Tapped` (EQ, limiter,
+//! level tap, volume ramp) — by a thread of its own (`player`).
 //!
 //! Stream resolution lives in sf-services (it needs the InnerTube client); it reaches the player through
 //! [`StreamSource`]. The source may answer a video with another catalog's copy of the same track (Monochrome
@@ -22,9 +22,9 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 pub struct YtStream {
     pub video_id: String,
     pub url: String,
-    /// `audio/mp4`
+    /// `audio/webm` or `audio/mp4`
     pub mime: String,
-    /// `mp4a.40.2`
+    /// `opus` or `mp4a.40.2`
     pub codecs: String,
     pub itag: i64,
     /// bits per second
@@ -53,7 +53,7 @@ impl YtStream {
         self.codecs.eq_ignore_ascii_case("flac") || self.mime.ends_with("flac")
     }
 
-    /// "AAC 128" (or "FLAC 16/44.1") for the player's codec label.
+    /// "OPUS 131", "AAC 128" (or "FLAC 16/44.1") for the player's codec label.
     pub fn codec_label(&self) -> String {
         if self.is_lossless() {
             return match (self.bit_depth, self.sample_rate) {
@@ -61,24 +61,32 @@ impl YtStream {
                 (bits, rate) => format!("FLAC {bits}/{}", format_khz(rate)),
             };
         }
-        let codec = if self.codecs.starts_with("mp4a") || self.mime.ends_with("mp4") { "AAC" } else { "AUDIO" };
-        format!("{codec} {}", (self.bitrate + 500) / 1000)
+        format!("{} {}", self.lossy_codec_name(), (self.bitrate + 500) / 1000)
     }
 
-    /// The now-playing quality chip: the format and the bitrate ("AAC · 320 kbps", "FLAC 16/44.1 · 921 kbps"),
-    /// whichever catalog the stream came from (the catalog's name is not shown). A lossless stream rarely states its
-    /// bitrate: it is then worked out from the file's size and length, and left out when neither is known.
+    /// The now-playing quality chip: the format and the bitrate ("OPUS · 131 kbps", "AAC · 320 kbps",
+    /// "FLAC 16/44.1 · 921 kbps"), whichever catalog the stream came from (the catalog's name is not shown). A
+    /// lossless stream rarely states its bitrate: it is then worked out from the file's size and length, and left
+    /// out when neither is known.
     pub fn quality_label(&self) -> String {
         let format = if self.is_lossless() {
             self.codec_label()
-        } else if self.codecs.starts_with("mp4a") || self.mime.ends_with("mp4") {
-            "AAC".to_owned()
         } else {
-            "AUDIO".to_owned()
+            self.lossy_codec_name().to_owned()
         };
         match self.kbps() {
             Some(kbps) => format!("{format} · {kbps} kbps"),
             None => format,
+        }
+    }
+
+    fn lossy_codec_name(&self) -> &'static str {
+        if self.codecs.eq_ignore_ascii_case("opus") {
+            "OPUS"
+        } else if self.codecs.starts_with("mp4a") || self.mime.ends_with("mp4") {
+            "AAC"
+        } else {
+            "AUDIO"
         }
     }
 
@@ -312,6 +320,10 @@ mod tests {
         assert_eq!(aac.quality_label(), "AAC · 320 kbps");
         let youtube = YtStream { codecs: "mp4a.40.2".into(), bitrate: 129_482, source: "ANDROID_VR".into(), ..Default::default() };
         assert_eq!(youtube.quality_label(), "AAC · 129 kbps");
+        let opus = YtStream { mime: "audio/webm".into(), codecs: "opus".into(), bitrate: 154_238, source: "ANDROID_VR".into(), ..Default::default() };
+        assert!(!opus.is_lossless());
+        assert_eq!(opus.codec_label(), "OPUS 154");
+        assert_eq!(opus.quality_label(), "OPUS · 154 kbps");
     }
 
     #[test]

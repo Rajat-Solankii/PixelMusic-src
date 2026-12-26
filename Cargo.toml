@@ -85,8 +85,10 @@ librespot-metadata = { version = "0.8", default-features = false }
 librespot-protocol = { version = "0.8", default-features = false }
 # rodio даёт только микшер/очередь; устройство открывает fastframe-audio (cpal 0.18)
 rodio = { version = "0.21", default-features = false }
-# decoded in-process: YouTube and JioSaavn (AAC in MP4), Monochrome (FLAC), local files (also ALAC, WAV/PCM; mp3 and ogg come with librespot)
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "flac", "alac", "wav", "pcm"] }
+# decoded in-process: YouTube (Opus in WebM, AAC in MP4), JioSaavn (AAC in MP4), Monochrome (FLAC), local files (also ALAC, WAV/PCM; mp3 and ogg come with librespot)
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "mkv", "flac", "alac", "wav", "pcm"] }
+# pure-Rust Opus decoder for YouTube's WebM Opus streams (symphonia 0.5 has no Opus decoder)
+rusty-opus = "1.2"
 # fastframe: только эти два крейта, без egui. rev двигать вместе.
 fastframe-audio = { git = "https://github.com/dennisgr7/fastframe", rev = "f7dc6fbe938e8a953509d110cdba036f537e5b7e" }
 fastframe-now-playing = { git = "https://github.com/dennisgr7/fastframe", rev = "f7dc6fbe938e8a953509d110cdba036f537e5b7e" }

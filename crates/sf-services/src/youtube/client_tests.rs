@@ -451,7 +451,7 @@ async fn concurrent_resolves_share_one_request_and_the_cache() {
         tokio::spawn(async move { service.resolve_stream("fJ9rUzIMcZQ").await })
     });
     for call in futures::future::join_all(calls).await {
-        assert_eq!(call.unwrap().expect("stream").itag, 140);
+        assert_eq!(call.unwrap().expect("stream").itag, 251);
     }
     assert_eq!(player_requests(&server).len(), 1);
     let stream = service.resolve_stream("fJ9rUzIMcZQ").await.expect("cached");
@@ -555,7 +555,7 @@ async fn the_web_tier_deciphers_the_url_and_adds_a_video_bound_token() {
     let service = server.service();
     let stream = service.resolve_stream("fJ9rUzIMcZQ").await.expect("stream");
     assert_eq!(stream.source, "WEB_REMIX");
-    assert_eq!(stream.itag, 140);
+    assert_eq!(stream.itag, 251);
     assert_eq!(stream.user_agent, super::client::WEB_REMIX.user_agent);
     let token = expected_token("fJ9rUzIMcZQ");
     let prefix = format!("{}/videoplayback?n=cba&expire=", server.base);
@@ -666,7 +666,7 @@ async fn signed_in_android_vr_goes_with_the_accounts_visitor_id_and_no_cookies()
     // signing in forgets the rest; the anonymous client is refused again, the account's device is not
     service.set_account(Some(account()));
     let stream = service.resolve_stream("fJ9rUzIMcZQ").await.expect("stream");
-    assert_eq!((stream.source.as_str(), stream.itag), ("ANDROID_VR_USER", 140));
+    assert_eq!((stream.source.as_str(), stream.itag), ("ANDROID_VR_USER", 251));
     assert_eq!(stream.user_agent, ANDROID_VR.user_agent);
     let requests = player_requests(&server);
     let user = requests.last().unwrap();
@@ -796,7 +796,7 @@ async fn an_external_provider_supplies_the_token() {
 
 #[tokio::test]
 async fn a_resting_bot_check_outranks_a_web_refusal() {
-    // the recorded web response only has an Opus format: no stream, but not the tier's fault
+    // the web response has no playable audio formats: no stream, but not the tier's fault
     let server = MockServer::start(|request, _| {
         if let Some(answer) = web_assets(request, &integrity_ok()) {
             return answer;
@@ -804,7 +804,9 @@ async fn a_resting_bot_check_outranks_a_web_refusal() {
         if client_name(request) == "ANDROID_VR" {
             (200, fixture("error_responses.json")["bot_challenge_login_required"].clone())
         } else {
-            (200, fixture("player_response_web_remix.json"))
+            let mut response = fixture("player_response_web_remix.json");
+            response["streamingData"]["adaptiveFormats"] = json!([]);
+            (200, response)
         }
     })
     .await;

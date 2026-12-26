@@ -19,7 +19,7 @@ pub mod session_reads;
 pub mod sink;
 pub mod stretch;
 pub mod vis;
-/// YouTube Music playback beside librespot: ranged download, symphonia AAC decode, own player thread
+/// YouTube Music playback beside librespot: ranged download, in-process decode (Opus/WebM, AAC/MP4, FLAC), own player thread
 pub mod youtube;
 pub mod zeroconf;
 

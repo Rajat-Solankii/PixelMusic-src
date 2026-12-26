@@ -474,6 +474,7 @@ fn file_names_and_settings() {
     assert_eq!(file_stem("../x"), "___x");
     let flac = YtStream { mime: "audio/flac".into(), ..Default::default() };
     assert_eq!(extension(&flac), "flac");
+    assert_eq!(extension(&YtStream { mime: "audio/webm; codecs=\"opus\"".into(), ..Default::default() }), "webm");
     assert_eq!(extension(&YtStream { mime: "audio/mp4; codecs=\"mp4a.40.2\"".into(), ..Default::default() }), "m4a");
     assert_eq!(limit_from_setting(-5), 0);
     assert_eq!(limit_from_setting(2), 2 * 1024 * 1024);
