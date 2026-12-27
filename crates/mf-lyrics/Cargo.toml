@@ -1,6 +1,6 @@
 [package]
 name = "mf-lyrics"
-description = "Synced lyrics: Spotify, lrc.red, BetterLyrics, LyricsPlus, Apple Music, Zarz-LRC, NetEase/AMLL, Musixmatch, LRCLIB, KuGou, QQ Music; LRC/eLRC/TTML parsing, cache"
+description = "Synced lyrics: Spotify, BetterLyrics, lrc.red, LyricsPlus, Apple Music, Zarz-LRC, LRCLIB, NetEase/AMLL, Musixmatch, KuGou, QQ Music; LRC/eLRC/TTML parsing, cache"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

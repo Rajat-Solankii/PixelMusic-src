@@ -440,11 +440,16 @@ pub fn parse_subtitles(body: &str) -> Result<Vec<(f64, String)>, String> {
 
 // ── LRCLIB ───────────────────────────────────────────────────────────────────
 
-/// syncedLyrics с LRCLIB. Кандидаты — точный get и поиск по названию с исполнителем, а если среди них
-/// ничего не подошло — все треки исполнителя (поиск LRCLIB ищет по словам целиком: «погибать» не найдёт
-/// «Пагибать»). Из синхронных записей с похожим названием и длительностью берётся разметка, с которой
-/// согласно больше всего записей, — одну и ту же разметку часто копируют на версии другой длины.
-pub async fn lrclib_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<String>, String> {
+/// Best LRCLIB result (`syncedLyrics` preferred over `plainLyrics`), or `None`.
+pub async fn lrclib_fetch_best(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<(bool, String)>, String> {
+    let found = lrclib_candidates(http, query).await?;
+    if let Some(lrc) = pick_lrclib(&found, query) {
+        return Ok(Some((true, lrc)));
+    }
+    Ok(pick_lrclib_plain(&found, query).map(|plain| (false, plain)))
+}
+
+async fn lrclib_candidates(http: &reqwest::Client, query: &LyricsQuery) -> Result<Vec<Value>, String> {
     let duration = query.duration;
     let mut params: Vec<(&str, String)> = vec![("track_name", query.title.clone()), ("artist_name", query.artist.clone())];
     if !query.album.is_empty() {
@@ -462,10 +467,19 @@ pub async fn lrclib_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result
     let artist = primary_artist(&query.artist);
     let q = [("track_name", clean_title(&query.title)), ("artist_name", artist.clone())];
     extend_found(&mut found, lrclib(http, "https://lrclib.net/api/search", &q).await)?;
-    if let Some(lrc) = pick_lrclib(&found, query) {
-        return Ok(Some(lrc));
+    if pick_lrclib(&found, query).is_some() {
+        return Ok(found);
     }
     extend_found(&mut found, lrclib(http, "https://lrclib.net/api/search", &[("q", artist)]).await)?;
+    Ok(found)
+}
+
+/// syncedLyrics с LRCLIB. Кандидаты — точный get и поиск по названию с исполнителем, а если среди них
+/// ничего не подошло — все треки исполнителя (поиск LRCLIB ищет по словам целиком: «погибать» не найдёт
+/// «Пагибать»). Из синхронных записей с похожим названием и длительностью берётся разметка, с которой
+/// согласно больше всего записей, — одну и ту же разметку часто копируют на версии другой длины.
+pub async fn lrclib_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<String>, String> {
+    let found = lrclib_candidates(http, query).await?;
     Ok(pick_lrclib(&found, query))
 }
 
@@ -505,6 +519,8 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
 struct LrcCandidate<'a> {
     lrc: &'a str,
     duration: f64,
+    /// true when the LRC carries inline `<mm:ss.xx>` word timings
+    enhanced: bool,
     /// времена первых строк с текстом — «почерк» разметки
     stamps: Vec<f64>,
 }
@@ -533,10 +549,11 @@ fn pick_lrclib(found: &[Value], query: &LyricsQuery) -> Option<String> {
             continue;
         }
         let stamps = crate::lrc::lines_from_lrc(lrc).into_iter().filter(|(_, t)| !t.is_empty()).map(|(t, _)| t).take(3).collect();
-        all.push(LrcCandidate { lrc, duration: get(r, "duration").as_f64().unwrap_or(0.0), stamps });
+        let enhanced = crate::lrc::parse_enhanced_lrc(lrc, duration).is_some_and(|lines| crate::has_real_word_timing(&lines));
+        all.push(LrcCandidate { lrc, duration: get(r, "duration").as_f64().unwrap_or(0.0), enhanced, stamps });
     }
     if duration <= 0.0 {
-        return all.first().map(|c| c.lrc.to_owned());
+        return all.iter().max_by_key(|c| c.enhanced).map(|c| c.lrc.to_owned());
     }
     let off = |c: &LrcCandidate| (c.duration - duration).abs();
     let near: Vec<&LrcCandidate> = all.iter().filter(|c| off(c) <= 3.0).collect();
@@ -548,9 +565,31 @@ fn pick_lrclib(found: &[Value], query: &LyricsQuery) -> Option<String> {
                 let copies = all.iter().filter(|o| off(o) > 10.0 && o.same_sync(c)).count() as i64;
                 2 * support - copies
             };
-            score(a).cmp(&score(b)).then(off(b).total_cmp(&off(a)))
+            a.enhanced.cmp(&b.enhanced).then_with(|| score(a).cmp(&score(b))).then(off(b).total_cmp(&off(a)))
         })
         .map(|c| c.lrc.to_owned())
+}
+
+fn pick_lrclib_plain(found: &[Value], query: &LyricsQuery) -> Option<String> {
+    let title = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let duration = query.duration;
+    let mut best: Option<(f64, String)> = None;
+    for r in found {
+        let Some(plain) = get(r, "plainLyrics").as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        if !title_like(&clean_title(text_of(get(r, "trackName"))), &title) || !similar(text_of(get(r, "artistName")), &artist) {
+            continue;
+        }
+        let d = get(r, "duration").as_f64().unwrap_or(0.0);
+        let diff = if duration > 0.0 && d > 0.0 { (d - duration).abs() } else { 0.0 };
+        if duration > 0.0 && d > 0.0 && diff > 8.0 {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(bd, _)| diff < *bd) {
+            best = Some((diff, plain.to_owned()));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// One lyrics search answer for the Search Lyrics dialog (`LRCLIB` or `lrc.red`).
@@ -663,6 +702,37 @@ b", "syncedLyrics": null},
         ];
         let lrc = pick_lrclib(&rows, &q("No Coke", "Dr. Alban", 224.0)).unwrap();
         assert!(lrc.starts_with("[00:02"), "{lrc}");
+    }
+
+    #[test]
+    fn lrclib_prefers_enhanced_word_lrc_over_line_duplicates() {
+        let rows = vec![
+            lrc_row(1, "Track", "Artist", 200.0, "00:05.00"),
+            lrc_row(2, "Track", "Artist", 200.0, "00:05.00"),
+            json!({
+                "id": 3,
+                "trackName": "Track",
+                "artistName": "Artist",
+                "duration": 200.0,
+                "syncedLyrics": "[00:05.00]<00:05.00>First <00:05.40>word\n[00:10.00]<00:10.00>Second <00:10.50>line"
+            }),
+        ];
+        let lrc = pick_lrclib(&rows, &q("Track", "Artist", 200.0)).unwrap();
+        assert!(lrc.contains("<00:05.40>"), "{lrc}");
+    }
+
+    #[test]
+    fn lrclib_falls_back_to_plain_when_no_synced_matches() {
+        let rows = vec![json!({
+            "id": 9,
+            "trackName": "Track",
+            "artistName": "Artist",
+            "duration": 201.0,
+            "syncedLyrics": "",
+            "plainLyrics": "First line\nSecond line"
+        })];
+        assert!(pick_lrclib(&rows, &q("Track", "Artist", 200.0)).is_none());
+        assert_eq!(pick_lrclib_plain(&rows, &q("Track", "Artist", 200.0)).as_deref(), Some("First line\nSecond line"));
     }
 
     #[test]

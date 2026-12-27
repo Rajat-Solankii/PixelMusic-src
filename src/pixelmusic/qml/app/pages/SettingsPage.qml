@@ -1762,8 +1762,8 @@ Page {
                     Slider {
                         wheelEnabled: false
                         width: 220
-                        from: -3000
-                        to: 3000
+                        from: -10000
+                        to: 10000
                         stepSize: 50
                         value: Settings.lyricsSyncMs
                         valueText: v => (v > 0 ? "+" : "") + Math.round(v) + " ms"

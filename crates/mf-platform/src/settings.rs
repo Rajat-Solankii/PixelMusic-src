@@ -732,7 +732,7 @@ impl SettingKey {
                 SettingValue::Float(if v.is_finite() { v.clamp(0.8, 1.6) } else { 1.0 })
             }
             (SettingKey::LyricsSyncMs, SettingValue::Int(ms)) => {
-                SettingValue::Int(ms.clamp(-3000, 3000))
+                SettingValue::Int(ms.clamp(-10000, 10000))
             }
             (SettingKey::UiScale, SettingValue::Int(percent)) => {
                 // пресеты из настроек; значение из конфига вне пресетов — ближайший
@@ -1686,11 +1686,11 @@ mod tests {
         assert_eq!(SettingKey::LyricsStaggerMs.normalize(Int(-5)), Int(0));
         assert_eq!(SettingKey::LyricsStaggerMs.normalize(Int(30)), Int(30));
         assert_eq!(SettingKey::LyricsStaggerMs.normalize(Int(150)), Int(80));
-        assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(-3600)), Int(-3000));
+        assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(-12000)), Int(-10000));
         assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(0)), Int(0));
         assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(250)), Int(250));
         assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(800)), Int(800));
-        assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(4000)), Int(3000));
+        assert_eq!(SettingKey::LyricsSyncMs.normalize(Int(12000)), Int(10000));
     }
 
     #[test]

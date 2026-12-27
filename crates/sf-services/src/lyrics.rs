@@ -1,6 +1,6 @@
 //! Тексты (исполнитель «services-extra»): по PlayerEvent::TrackChanged с задержкой 350 мс (пролистывание подряд
 //! не запускает поиск на каждый трек) → mf-lyrics: кэш → Spotify первым (ExtraLrc) → параллельные источники
-//! (lrc.red, BetterLyrics, LyricsPlus, Apple Music, Zarz-LRC/Mornye, AMLL TTML/NetEase, Musixmatch, LRCLIB, KuGou, QQ Music)
+//! (BetterLyrics, lrc.red, LyricsPlus, Apple Music, Zarz-LRC/Mornye, LRCLIB, AMLL TTML/NetEase, Musixmatch, KuGou, QQ Music)
 //! → YouTube Music (обычный текст). Выпуски — без текстов. Ответ для сменившегося трека отбрасывается.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};

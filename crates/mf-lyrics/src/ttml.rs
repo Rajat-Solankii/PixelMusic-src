@@ -420,8 +420,8 @@ pub fn parse_ttml(raw: &str, source: &str, duration: f64) -> Option<LyricsResult
         }
         lines.sort_by(|a, b| a.start().total_cmp(&b.start()));
         if !lines.is_empty() {
-            // Only mark as "word" when at least one line actually carries non-interpolated word timings.
-            let kind = if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) { "word" } else { "line" };
+            // Only mark as "word" when at least one line actually carries genuine multi-word timings.
+            let kind = if crate::has_real_word_timing(&lines) { "word" } else { "line" };
             return Some(LyricsResult::found(source, kind, lines));
         }
     }

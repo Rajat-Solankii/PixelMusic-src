@@ -104,16 +104,24 @@ fn parse_lrc_or_enhanced(source: &str, raw: &str, duration: f64) -> Option<Lyric
     if let Some(lines) = parse_enhanced_lrc(raw, duration) {
         let texts: Vec<String> = lines.iter().map(Line::text).collect();
         if !is_placeholder(texts.iter().map(String::as_str)) {
-            let kind = if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) { "word" } else { "line" };
+            let kind = if crate::has_real_word_timing(&lines) { "word" } else { "line" };
             return Some(LyricsResult::found(source, kind, lines));
         }
     }
     let pairs = lines_from_lrc(raw);
-    if pairs.is_empty() || is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
-        return None;
+    if !pairs.is_empty() && !is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
+        let lines = build_from_timed_lines(&pairs, duration);
+        if !lines.is_empty() {
+            return Some(LyricsResult::found(source, "line", lines));
+        }
     }
-    let lines = build_from_timed_lines(&pairs, duration);
-    (!lines.is_empty()).then(|| LyricsResult::found(source, "line", lines))
+    // Untimed fallback: keep static plain text if it isn't a placeholder.
+    let plain_lines = crate::plain_lines(raw.trim());
+    let texts: Vec<String> = plain_lines.iter().map(Line::text).collect();
+    if plain_lines.iter().any(|l| !l.text().is_empty()) && !is_placeholder(texts.iter().map(String::as_str)) {
+        return Some(LyricsResult::found(source, "plain", plain_lines));
+    }
+    None
 }
 
 // ── lrc.red (TTML, word/line/plain) ──────────────────────────────────────────
@@ -267,12 +275,20 @@ pub async fn better_lyrics_fetch(http: &reqwest::Client, query: &LyricsQuery) ->
 // ── LyricsPlus (KPOE v2 syllable JSON) ───────────────────────────────────────
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct KpoeResponse {
     #[serde(rename = "type")]
     kind: String,
     metadata: KpoeMetadata,
+    selected_song_metadata: KpoeMetadata,
+    processing_time: KpoeProcessing,
     lyrics: Vec<KpoeLine>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct KpoeProcessing {
+    selected_song_metadata: KpoeMetadata,
 }
 
 #[derive(Default, Deserialize)]
@@ -280,6 +296,7 @@ struct KpoeResponse {
 struct KpoeMetadata {
     title: String,
     artist: String,
+    duration: f64,
 }
 
 #[derive(Default, Deserialize)]
@@ -305,17 +322,47 @@ pub fn parse_kpoe_json(body: &str, query: &LyricsQuery) -> Option<LyricsResult> 
     if payload.lyrics.is_empty() {
         return None;
     }
-    // Reject obvious mismatches when metadata is populated.
-    if !payload.metadata.title.is_empty()
-        && !similar(&clean_title(&payload.metadata.title), &clean_title(&query.title))
-    {
+    // Reject mismatches (including wrong versions like "(Remix)" or wrong duration).
+    // LyricsPlus v2 puts song metadata under `processingTime.selectedSongMetadata` (not `metadata`).
+    let meta_title = if !payload.processing_time.selected_song_metadata.title.is_empty() {
+        &payload.processing_time.selected_song_metadata.title
+    } else if !payload.selected_song_metadata.title.is_empty() {
+        &payload.selected_song_metadata.title
+    } else {
+        &payload.metadata.title
+    };
+    let meta_artist = if !payload.processing_time.selected_song_metadata.artist.is_empty() {
+        &payload.processing_time.selected_song_metadata.artist
+    } else if !payload.selected_song_metadata.artist.is_empty() {
+        &payload.selected_song_metadata.artist
+    } else {
+        &payload.metadata.artist
+    };
+    let meta_dur = if payload.processing_time.selected_song_metadata.duration > 0.0 {
+        payload.processing_time.selected_song_metadata.duration
+    } else if payload.selected_song_metadata.duration > 0.0 {
+        payload.selected_song_metadata.duration
+    } else {
+        payload.metadata.duration
+    };
+    if !meta_title.is_empty() {
+        if !similar(&clean_title(meta_title), &clean_title(&query.title)) {
+            return None;
+        }
+        if !version_compatible(meta_title, &query.title) {
+            return None;
+        }
+    }
+    if !meta_artist.is_empty() && !artists_overlap(&query.artist, meta_artist) {
         return None;
     }
-    if !payload.metadata.artist.is_empty() && !artists_overlap(&query.artist, &payload.metadata.artist) {
+    if meta_dur > 0.0 && !duration_ok(meta_dur, query.duration) {
         return None;
     }
 
-    let is_word = matches!(payload.kind.to_ascii_lowercase().as_str(), "word" | "syllable");
+    let kpoe_kind = payload.kind.to_ascii_lowercase();
+    let is_word = matches!(kpoe_kind.as_str(), "word" | "syllable");
+    let is_plain = matches!(kpoe_kind.as_str(), "static" | "plain" | "unsynced");
     if is_word {
         let mut lines = Vec::new();
         for ln in &payload.lyrics {
@@ -323,10 +370,11 @@ pub fn parse_kpoe_json(body: &str, query: &LyricsQuery) -> Option<LyricsResult> 
             if syls.is_empty() {
                 syls = ln.syllabus.iter().collect();
             }
-            if syls.is_empty() {
-                if !ln.text.trim().is_empty() && !is_meta_line(ln.text.trim()) {
+            if syls.is_empty() || (syls.len() == 1 && syls[0].text.split_whitespace().count() > 1) {
+                let raw_text = if syls.len() == 1 { syls[0].text.trim() } else { ln.text.trim() };
+                if !raw_text.is_empty() && !is_meta_line(raw_text) {
                     let t = ln.time / 1000.0;
-                    lines.extend(build_from_timed_lines(&[(t, ln.text.trim().to_owned())], query.duration));
+                    lines.extend(build_from_timed_lines(&[(t, raw_text.to_owned())], query.duration));
                 }
                 continue;
             }
@@ -365,24 +413,39 @@ pub fn parse_kpoe_json(body: &str, query: &LyricsQuery) -> Option<LyricsResult> 
             }
         }
         if !lines.is_empty() {
-            let kind = if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) { "word" } else { "line" };
+            let kind = if crate::has_real_word_timing(&lines) { "word" } else { "line" };
             return Some(LyricsResult::found("LyricsPlus", kind, lines));
         }
     }
 
-    let pairs: Vec<(f64, String)> = payload
+    if !is_plain {
+        let pairs: Vec<(f64, String)> = payload
+            .lyrics
+            .iter()
+            .filter_map(|ln| {
+                let text = ln.text.trim();
+                (!text.is_empty() && !is_meta_line(text)).then(|| (ln.time / 1000.0, text.to_owned()))
+            })
+            .collect();
+        let all_zero = pairs.len() > 1 && pairs.iter().all(|(t, _)| *t <= 0.0);
+        if !pairs.is_empty() && !all_zero {
+            let lines = build_from_timed_lines(&pairs, query.duration);
+            if !lines.is_empty() {
+                return Some(LyricsResult::found("LyricsPlus", "line", lines));
+            }
+        }
+    }
+    let plain_text: Vec<&str> = payload
         .lyrics
         .iter()
-        .filter_map(|ln| {
-            let text = ln.text.trim();
-            (!text.is_empty() && !is_meta_line(text)).then(|| (ln.time / 1000.0, text.to_owned()))
-        })
+        .map(|ln| ln.text.trim())
+        .filter(|t| !t.is_empty() && !is_meta_line(t))
         .collect();
-    if pairs.is_empty() {
+    if plain_text.is_empty() {
         return None;
     }
-    let lines = build_from_timed_lines(&pairs, query.duration);
-    (!lines.is_empty()).then(|| LyricsResult::found("LyricsPlus", "line", lines))
+    let lines = crate::plain_lines(&plain_text.join("\n"));
+    (!lines.is_empty()).then(|| LyricsResult::found("LyricsPlus", "plain", lines))
 }
 
 pub async fn lyrics_plus_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<LyricsResult>, String> {
@@ -596,6 +659,16 @@ pub fn parse_apple_json(raw: &str, source: &str, duration: f64) -> Option<Lyrics
         if has_syllables && kind != "unsynced" {
             let mut lines = Vec::new();
             for ln in &payload.content {
+                // If the whole multi-word line is stuffed into a single element, treat it as line-synced
+                // so words are split properly for wrapping and interpolation.
+                let is_single_line_blob = ln.text.len() == 1 && ln.text[0].text.split_whitespace().count() > 1;
+                if is_single_line_blob {
+                    let text = ln.text[0].text.trim();
+                    if !text.is_empty() && !is_meta_line(text) {
+                        lines.extend(build_from_timed_lines(&[(ln.timestamp / 1000.0, text.to_owned())], duration));
+                    }
+                    continue;
+                }
                 let mut timed: Vec<(String, f64, f64)> = Vec::new();
                 let mut cursor = ln.timestamp / 1000.0;
                 for (idx, d) in ln.text.iter().enumerate() {
@@ -626,7 +699,8 @@ pub fn parse_apple_json(raw: &str, source: &str, duration: f64) -> Option<Lyrics
                 }
             }
             if !lines.is_empty() {
-                return Some(LyricsResult::found(source, "word", lines));
+                let result_kind = if crate::has_real_word_timing(&lines) { "word" } else { "line" };
+                return Some(LyricsResult::found(source, result_kind, lines));
             }
         }
         if kind != "unsynced" {
@@ -681,6 +755,7 @@ pub async fn apple_paxsenix_fetch(http: &reqwest::Client, id: &str, duration: f6
 }
 
 /// Fetch Mornye's `mornye_lyrics` backend (`Zarz-LRC`: `api.zarz.moe/apple-music/lyrics?v=1`).
+/// Single-entry multi-word lines are downgraded to split `line` lyrics inside `parse_apple_json`.
 pub async fn zarz_lrc_fetch(http: &reqwest::Client, id: &str, duration: f64) -> Result<Option<LyricsResult>, String> {
     let Some(body) = http_text_opt(APP_USER_AGENT, &[404], || {
         http.get("https://api.zarz.moe/apple-music/lyrics")
@@ -944,12 +1019,79 @@ mod tests {
                 ]
             }]
         }"#;
-        let res = parse_apple_json(apple, "Zarz-LRC", 200.0).unwrap();
-        assert_eq!((res.source.as_str(), res.kind.as_str()), ("Zarz-LRC", "word"));
+        let res = parse_apple_json(apple, "Apple Music", 200.0).unwrap();
+        assert_eq!((res.source.as_str(), res.kind.as_str()), ("Apple Music", "word"));
         let Line::Words { w, i, .. } = &res.lines[0] else { panic!() };
         assert!(!i);
         assert_eq!(w.iter().map(|w| w.x.as_str()).collect::<Vec<_>>(), vec!["Hello ", "world"]);
         assert_eq!(w[0].p, Some(vec![(3, 1.0, 1.4), (2, 1.4, 1.9)]));
+    }
+
+    #[test]
+    fn single_line_blob_in_syllable_json_downgrades_to_split_line_lyrics() {
+        let blob = r#"{
+            "type": "Syllable",
+            "content": [{
+                "timestamp": 12004,
+                "endtime": 14607,
+                "text": [
+                    { "timestamp": 12004, "endtime": 14607, "part": false, "text": "Indo-Aryan Haryanvi DNA" }
+                ]
+            }]
+        }"#;
+        let res = parse_apple_json(blob, "Apple Music", 180.0).unwrap();
+        assert_eq!((res.source.as_str(), res.kind.as_str()), ("Apple Music", "line"));
+        let Line::Words { w, i, .. } = &res.lines[0] else { panic!() };
+        assert!(*i);
+        assert_eq!(w.iter().map(|w| w.x.as_str()).collect::<Vec<_>>(), vec!["Indo-Aryan ", "Haryanvi ", "DNA"]);
+    }
+
+    #[test]
+    fn kpoe_rejects_wrong_version_and_duration_from_processing_time_metadata() {
+        let wrong_version = r#"{
+            "type": "Line",
+            "metadata": { "source": "Deezer" },
+            "lyrics": [{ "time": 8090, "duration": 3960, "text": "Intro line" }],
+            "processingTime": {
+                "selectedSongMetadata": {
+                    "title": "Gundey Dore Pe (Remix)",
+                    "artist": "Sachin Jaat",
+                    "duration": 177
+                }
+            }
+        }"#;
+        assert!(parse_kpoe_json(wrong_version, &q("Gundey Dore Pe", "Sachin Jaat", 171.0)).is_none());
+        assert!(parse_kpoe_json(wrong_version, &q("Gundey Dore Pe (Remix)", "Sachin Jaat", 177.0)).is_some());
+    }
+
+    #[test]
+    fn parses_static_kpoe_and_untimed_lrc_as_plain() {
+        let static_kpoe = r#"{
+            "type": "Static",
+            "metadata": { "title": "Song", "artist": "Artist" },
+            "lyrics": [
+                { "time": 0, "text": "First line" },
+                { "time": 0, "text": "Second line" }
+            ]
+        }"#;
+        let res = parse_kpoe_json(static_kpoe, &q("Song", "Artist", 120.0)).unwrap();
+        assert_eq!((res.source.as_str(), res.kind.as_str()), ("LyricsPlus", "plain"));
+        assert_eq!(res.lines.len(), 2);
+
+        let all_zero_kpoe = r#"{
+            "type": "Line",
+            "metadata": { "title": "Song", "artist": "Artist" },
+            "lyrics": [
+                { "time": 0, "text": "One" },
+                { "time": 0, "text": "Two" }
+            ]
+        }"#;
+        let res = parse_kpoe_json(all_zero_kpoe, &q("Song", "Artist", 120.0)).unwrap();
+        assert_eq!(res.kind, "plain");
+
+        let plain = parse_lrc_or_enhanced("KuGou", "Just plain text\nSecond line", 20.0).unwrap();
+        assert_eq!((plain.source.as_str(), plain.kind.as_str()), ("KuGou", "plain"));
+        assert!(parse_lrc_or_enhanced("KuGou", "纯音乐，请欣赏", 20.0).is_none());
     }
 
     #[test]

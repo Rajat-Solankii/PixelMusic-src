@@ -174,12 +174,53 @@ Row {
                     icon: "tune"
                     title: I18n.t("Adjust lyrics sync")
                     subtitle: Settings.lyricsSyncMs === 0 ? I18n.t("Calibrate the sync offset")
-                            : I18n.t("{0} ms", (Settings.lyricsSyncMs > 0 ? "+" : "") + Settings.lyricsSyncMs)
+                            : I18n.t("{0} s", (Settings.lyricsSyncMs > 0 ? "+" : "") + (Settings.lyricsSyncMs / 1000).toFixed(1))
                     expandable: true
                     expanded: options.syncOpen
                     onClicked: options.syncOpen = !options.syncOpen
                 }
-                // the offset: + shows lyrics earlier, − later
+                // Android-style quick offset pill bar (-0.5s, -0.1s, current/reset, +0.1s, +0.5s).
+                // + shows lyrics earlier (speed up / advance), − later (slow down / delay).
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: syncQuickRow.implicitHeight + 8
+                    radius: Theme.shape.extraSmall
+                    color: Theme.surfaceContainerHigh
+                    RowLayout {
+                        id: syncQuickRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 6
+                        spacing: 6
+                        SyncStepButton {
+                            text: I18n.t("-0.5s")
+                            onClicked: Settings.lyricsSyncMs = Math.max(-10000, Settings.lyricsSyncMs - 500)
+                        }
+                        SyncStepButton {
+                            text: I18n.t("-0.1s")
+                            onClicked: Settings.lyricsSyncMs = Math.max(-10000, Settings.lyricsSyncMs - 100)
+                        }
+                        SyncStepButton {
+                            Layout.preferredWidth: 74
+                            accent: Settings.lyricsSyncMs !== 0
+                            enabled: Settings.lyricsSyncMs !== 0
+                            text: Settings.lyricsSyncMs === 0
+                                ? I18n.t("0.0s")
+                                : (Settings.lyricsSyncMs > 0 ? "+" : "") + (Settings.lyricsSyncMs / 1000).toFixed(1) + "s"
+                            onClicked: Settings.lyricsSyncMs = 0
+                        }
+                        SyncStepButton {
+                            text: I18n.t("+0.1s")
+                            onClicked: Settings.lyricsSyncMs = Math.min(10000, Settings.lyricsSyncMs + 100)
+                        }
+                        SyncStepButton {
+                            text: I18n.t("+0.5s")
+                            onClicked: Settings.lyricsSyncMs = Math.min(10000, Settings.lyricsSyncMs + 500)
+                        }
+                    }
+                }
+                // fine slider offset: + shows lyrics earlier, − later
                 Rectangle {
                     Layout.fillWidth: true
                     visible: options.syncOpen
@@ -200,13 +241,13 @@ Row {
                             IconButton {
                                 icon: "remove"
                                 style: "tonal"
-                                onClicked: Settings.lyricsSyncMs = Math.max(-3000, Settings.lyricsSyncMs - 100)
+                                onClicked: Settings.lyricsSyncMs = Math.max(-10000, Settings.lyricsSyncMs - 100)
                             }
                             Slider {
                                 Layout.fillWidth: true
                                 wheelEnabled: false
-                                from: -3000
-                                to: 3000
+                                from: -10000
+                                to: 10000
                                 stepSize: 50
                                 value: Settings.lyricsSyncMs
                                 valueText: v => (v > 0 ? "+" : "") + Math.round(v) + " ms"
@@ -215,7 +256,7 @@ Row {
                             IconButton {
                                 icon: "add"
                                 style: "tonal"
-                                onClicked: Settings.lyricsSyncMs = Math.min(3000, Settings.lyricsSyncMs + 100)
+                                onClicked: Settings.lyricsSyncMs = Math.min(10000, Settings.lyricsSyncMs + 100)
                             }
                         }
                         RowLayout {
@@ -276,6 +317,37 @@ Row {
                     Lyrics.retry()
                 }
             }
+        }
+    }
+
+    // Quick offset step pill (mirrors Android LyricsSyncControls: -0.5s, -0.1s, reset, +0.1s, +0.5s).
+    component SyncStepButton: Rectangle {
+        id: stepBtn
+        property string text: ""
+        property bool accent: false
+        signal clicked()
+        Layout.fillWidth: true
+        Layout.preferredHeight: 36
+        radius: 18
+        readonly property color _fill: accent ? Theme.primary : Theme.secondaryContainer
+        readonly property color _ink: accent ? Theme.fgPrimary : Theme.fgSecondaryContainer
+        color: stepArea.containsMouse && enabled ? Qt.tint(_fill, Qt.alpha(_ink, Theme.stateLayer.hover)) : _fill
+        opacity: enabled ? 1 : 0.72
+        Behavior on color { enabled: !Theme.transitioning; ColorAnimation { duration: Theme.motion.effectsFast } }
+        Label {
+            anchors.centerIn: parent
+            text: stepBtn.text
+            type: "labelMedium"
+            weight: 700
+            color: stepBtn._ink
+        }
+        MouseArea {
+            id: stepArea
+            anchors.fill: parent
+            enabled: stepBtn.enabled
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: stepBtn.clicked()
         }
     }
 

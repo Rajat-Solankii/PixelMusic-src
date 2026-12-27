@@ -667,7 +667,7 @@ Item {
                         active: lyricsTab.shown > 0.001 || root._tabsWarmed
                         sourceComponent: LyricsView {
                             anchors.fill: parent
-                            baseFontSize: Math.max(26, Math.min(40, root.width / 36))
+                            baseFontSize: Math.max(22, Math.min(40, Math.min(root.width / 36, Math.max(260, lyricsTab.width) / 14)))
                         }
                     }
                 }

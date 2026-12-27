@@ -874,6 +874,7 @@ Item {
             // Так как на активной строке lineScale == 1.0, доступная ширина равна полной ширине колонки!
             readonly property var layout: {
                 const revision = root.layoutRevision + line.layoutRevision
+                const fontPx = root.activeFontPx
                 const n = wordRep.count
                 const avail = Math.max(1, width)
                 const pos = []
@@ -1029,7 +1030,10 @@ Item {
 
         readonly property string txt: modelData.x.replace(/\s+$/, "")
         readonly property bool spaced: /\s$/.test(modelData.x)
-        readonly property real textWidth: label.implicitWidth
+        readonly property real maxWidth: Math.max(1, wordsBox.width)
+        readonly property real naturalWidth: letterMetrics.advanceWidth(word.txt)
+        readonly property bool oversized: naturalWidth > maxWidth
+        readonly property real textWidth: Math.min(label.implicitWidth, maxWidth)
         readonly property real dur: Math.max(0.001, (modelData.e ?? 0) - (modelData.s ?? 0))
         readonly property bool held: dur >= 0.95 && txt.length <= 14
 
@@ -1144,7 +1148,7 @@ Item {
         }
 
         // Пробел на конце слова — из общей метрики, отмасштабированной под размер строки
-        implicitWidth: label.implicitWidth + (spaced ? spaceMetrics.advanceWidth * (fontSize / Math.max(1, root.activeFontPx)) : 0)
+        implicitWidth: Math.min(word.maxWidth, label.implicitWidth + (spaced ? spaceMetrics.advanceWidth * (fontSize / Math.max(1, root.activeFontPx)) : 0))
         implicitHeight: rowH
 
         // Слой шейдера включается ТОЛЬКО во время прохождения заливки по слову или пока не угасло свечение.
@@ -1157,7 +1161,10 @@ Item {
             // Google Sans рисует ≈1.36em в высоту, а строка держит 1.22em: текстура слоя без запаса
             // срезала нижние выносные элементы. Добираем высоту паддингом — текст остаётся на месте.
             readonly property real layerOverscan: Math.ceil(word.fontSize * 0.25)
-            height: word.rowH + 2 * layerOverscan
+            // Guard against a single oversized token (e.g. long unspaced word or narrow portrait column)
+            width: word.oversized ? word.maxWidth : label.implicitWidth
+            wrapMode: word.oversized ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+            height: (word.oversized ? Math.max(word.rowH, label.contentHeight) : word.rowH) + 2 * layerOverscan
             topPadding: layerOverscan
             bottomPadding: layerOverscan
             anchors.verticalCenter: parent.verticalCenter

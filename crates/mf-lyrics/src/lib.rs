@@ -1,10 +1,9 @@
 //! Синхронные тексты — порт lyrics_sources.py из yamusic-md3 (+ кэш из lyrics.py).
 //!
 //! Цепочка источников (fetch): Spotify (внешний источник ExtraLrc — первым, если есть сессия) →
-//! параллельный поиск по источникам с приоритетом word > line > plain:
-//! lrc.red (TTML) → BetterLyrics (TTML) → LyricsPlus (KPOE) → Apple Music / Zarz-LRC (Mornye) →
-//! AMLL TTML (NetEase) / NetEase YRC → Musixmatch richsync → LRCLIB (включая enhanced LRC) →
-//! Musixmatch subtitles → NetEase LRC → KuGou → QQ Music.
+//! параллельный поиск по источникам с приоритетом word > line > plain (порядок как в ThePixelMusic):
+//! BetterLyrics (TTML) → lrc.red (TTML) → LyricsPlus (KPOE) → Apple Music / Zarz-LRC (Mornye) → LRCLIB (включая enhanced LRC) →
+//! AMLL TTML (NetEase) / NetEase YRC / NetEase LRC → Musixmatch richsync/subtitles → KuGou → QQ Music.
 //! У построчных текстов время слов интерполируется. Формат результата и кэша (JSON) — по ключам как в Python.
 pub mod lrc;
 pub mod providers;
@@ -32,8 +31,10 @@ use crate::text::{is_meta_line, is_placeholder};
 /// 6 — LRCLIB: нечёткое название и разметка, с которой согласно большинство записей;
 /// 7 — Spotify первым, id трека — base62 Spotify;
 /// 8 — Spotify SYLLABLE_SYNCED: время слов из слогов ответа вместо интерполяции;
-/// 10 — multi-source (lrc.red, BetterLyrics, LyricsPlus, Apple Music, Zarz-LRC/Mornye, AMLL TTML, KuGou, QQ Music) + enhanced LRC.
-pub const CACHE_VERSION: u32 = 10;
+/// 10 — multi-source (lrc.red, BetterLyrics, LyricsPlus, Apple Music, AMLL TTML, KuGou, QQ Music) + enhanced LRC;
+/// 12 — word > line > static fallbacks across all providers + LyricsPlus version/duration validation;
+/// 13 — restored Zarz-LRC (with single-token multi-word downgrade + split words).
+pub const CACHE_VERSION: u32 = 13;
 /// Grace window for higher-priority word providers once a word-by-word result arrives.
 const WORD_GRACE: Duration = Duration::from_millis(1000);
 /// «Не найдено» перепроверяется через 6 часов
@@ -220,6 +221,20 @@ pub fn lines_from_spotify(json: &serde_json::Value) -> Option<Vec<Line>> {
         out.push(Line::words(t, round3(t.max(last.e)), words, false));
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Extract untimed (static) lines from a Spotify `color-lyrics` payload as a last-resort fallback.
+pub fn plain_from_spotify(json: &serde_json::Value) -> Option<String> {
+    let lines = json.get("lyrics")?.get("lines")?.as_array()?;
+    let text: Vec<String> = lines
+        .iter()
+        .filter_map(|line| {
+            let words = line.get("words").and_then(|v| v.as_str()).unwrap_or("");
+            let cleaned = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!cleaned.is_empty() && cleaned != "\u{266a}" && !is_meta_line(&cleaned)).then_some(cleaned)
+        })
+        .collect();
+    (!text.is_empty()).then(|| text.join("\n"))
 }
 
 /// Ответ Spotify `color-lyrics` (JSON {"lyrics": {"syncType", "lines": [{"startTimeMs", "words"}]}}) → LRC
@@ -463,8 +478,10 @@ impl LyricsFetcher {
 
         // 0. Spotify — первым: это текст именно этой записи. SYLLABLE_SYNCED даёт время слов;
         // LINE_SYNCED отдаётся сразу, чтобы текст не ждал медленных источников. Если рядом есть
-        // время слов (NetEase/Musixmatch), fetch_cached подтянет его за 1.5 с и закэширует;
-        // медленный источник догружается в фоне.
+        // время слов, fetch_cached подтянет его за 1.5 с и закэширует; медленный источник догружается в фоне.
+        // UNSYNCED держится как последний запасной вариант (static/plain), если удалённые источники
+        // не нашли ни word, ни line.
+        let mut spotify_plain: Option<LyricsResult> = None;
         if let Some(extra) = extra {
             let json = attempt(&mut errors, "spotify", extra().await).flatten();
             if let Some(json) = json {
@@ -477,23 +494,53 @@ impl LyricsFetcher {
                         return LyricsResult::found(EXTRA_SOURCE, "line", lines);
                     }
                 }
+                if let Some(text) = plain_from_spotify(&json) {
+                    spotify_plain = Some(LyricsResult::found(EXTRA_SOURCE, "plain", plain_lines(&text)));
+                }
             }
         }
 
         let http = match (self.http)() {
             Ok(http) => http,
             Err(e) => {
+                if let Some(plain) = spotify_plain {
+                    return plain;
+                }
                 errors.push(format!("network: {e}"));
                 return LyricsResult::not_found(errors);
             }
         };
         let (found, mut provider_errors) = race_providers(&http, &self.cache_dir, query, mxm_user_token, false).await;
         errors.append(&mut provider_errors);
-        match found {
-            Some(result) => result,
-            None => LyricsResult::not_found(errors),
+        match (found, spotify_plain) {
+            (Some(result), Some(plain)) if kind_tier(&result.kind) < kind_tier(&plain.kind) => plain,
+            (Some(result), _) => result,
+            (None, Some(plain)) => plain,
+            (None, None) => LyricsResult::not_found(errors),
         }
     }
+}
+
+/// True when `lines` carries genuine per-word/syllable timing (not a whole multi-word line
+/// stuffed into a single timestamp or identical timestamps across all words).
+pub(crate) fn has_real_word_timing(lines: &[Line]) -> bool {
+    let mut multi_word_lines = 0usize;
+    let mut timed_multi_word_lines = 0usize;
+    for line in lines {
+        let Line::Words { w, i: false, .. } = line else { continue };
+        let non_empty: Vec<&Word> = w.iter().filter(|word| !word.x.trim().is_empty()).collect();
+        if non_empty.len() == 1 && non_empty[0].x.split_whitespace().count() > 1 {
+            continue;
+        }
+        if non_empty.len() >= 2 {
+            multi_word_lines += 1;
+            let first_s = non_empty[0].s;
+            if non_empty.iter().any(|word| (word.s - first_s).abs() > 0.01) {
+                timed_multi_word_lines += 1;
+            }
+        }
+    }
+    multi_word_lines > 0 && timed_multi_word_lines > 0
 }
 
 fn kind_tier(kind: &str) -> u8 {
@@ -570,11 +617,16 @@ async fn netease_or_amll(http: &reqwest::Client, query: &LyricsQuery) -> Result<
     let ne_lrc = data.get("lrc").and_then(|l| l.get("lyric")).and_then(|v| v.as_str()).unwrap_or("");
     if !ne_lrc.is_empty() {
         let pairs = lines_from_lrc(ne_lrc);
-        if !is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
+        if !pairs.is_empty() && !is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
             let lines = build_from_timed_lines(&pairs, query.duration);
             if !lines.is_empty() {
                 return Ok(Some(LyricsResult::found("NetEase", "line", lines)));
             }
+        }
+        let plain = plain_lines(ne_lrc.trim());
+        let texts: Vec<String> = plain.iter().map(Line::text).collect();
+        if plain.iter().any(|l| !l.text().is_empty()) && !is_placeholder(texts.iter().map(String::as_str)) {
+            return Ok(Some(LyricsResult::found("NetEase", "plain", plain)));
         }
     }
     Ok(None)
@@ -587,17 +639,22 @@ async fn musixmatch_fetch(http: &reqwest::Client, cache_dir: &Path, query: &Lyri
 }
 
 async fn lrclib_as_result(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<LyricsResult>, String> {
-    let Some(lrc) = sources::lrclib_fetch(http, query).await?.filter(|l| !l.is_empty()) else { return Ok(None) };
-    if let Some(lines) = parse_enhanced_lrc(&lrc, query.duration) {
-        let kind = if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) { "word" } else { "line" };
-        return Ok(Some(LyricsResult::found("LRCLIB", kind, lines)));
+    let Some((is_synced, text)) = sources::lrclib_fetch_best(http, query).await? else { return Ok(None) };
+    if is_synced {
+        if let Some(lines) = parse_enhanced_lrc(&text, query.duration) {
+            let kind = if has_real_word_timing(&lines) { "word" } else { "line" };
+            return Ok(Some(LyricsResult::found("LRCLIB", kind, lines)));
+        }
+        let lines = build_from_timed_lines(&lines_from_lrc(&text), query.duration);
+        return Ok((!lines.is_empty()).then(|| LyricsResult::found("LRCLIB", "line", lines)));
     }
-    let lines = build_from_timed_lines(&lines_from_lrc(&lrc), query.duration);
-    Ok((!lines.is_empty()).then(|| LyricsResult::found("LRCLIB", "line", lines)))
+    let lines = plain_lines(&text);
+    Ok(lines.iter().any(|l| !l.text().is_empty()).then(|| LyricsResult::found("LRCLIB", "plain", lines)))
 }
 
 /// Race all remote lyrics providers concurrently, ranking by quality tier (`word` > `line` > `plain`)
-/// then priority order. Once a `word` result arrives, higher-priority providers get `WORD_GRACE` to finish.
+/// then priority order matching ThePixelMusic. Once a `word` result arrives, higher-priority providers
+/// get `WORD_GRACE` to finish.
 async fn race_providers(
     http: &reqwest::Client,
     cache_dir: &Path,
@@ -620,13 +677,14 @@ async fn race_providers(
         }};
     }
 
-    spawn_provider!(0, "lrc.red", |h, q| async move { providers::lrc_red_fetch(&h, &q).await });
-    spawn_provider!(1, "betterlyrics", |h, q| async move { providers::better_lyrics_fetch(&h, &q).await });
+    spawn_provider!(0, "betterlyrics", |h, q| async move { providers::better_lyrics_fetch(&h, &q).await });
+    spawn_provider!(1, "lrc.red", |h, q| async move { providers::lrc_red_fetch(&h, &q).await });
     spawn_provider!(2, "lyricsplus", |h, q| async move { providers::lyrics_plus_fetch(&h, &q).await });
     spawn_provider!(3, "apple/zarz-lrc", |h, q| async move { apple_or_zarz(&h, &q).await });
-    spawn_provider!(4, "netease/amll", |h, q| async move { netease_or_amll(&h, &q).await });
+    spawn_provider!(4, "lrclib", |h, q| async move { lrclib_as_result(&h, &q).await });
+    spawn_provider!(5, "netease/amll", |h, q| async move { netease_or_amll(&h, &q).await });
     {
-        let prio = 5;
+        let prio = 6;
         pending.insert(prio);
         let http = http.clone();
         let dir = cache_dir.to_path_buf();
@@ -634,7 +692,6 @@ async fn race_providers(
         let tok = mxm_user_token.to_owned();
         set.spawn(async move { (prio, "musixmatch", musixmatch_fetch(&http, &dir, &q, &tok).await) });
     }
-    spawn_provider!(6, "lrclib", |h, q| async move { lrclib_as_result(&h, &q).await });
     if !word_only {
         spawn_provider!(7, "kugou", |h, q| async move { providers::kugou_fetch(&h, &q).await });
         spawn_provider!(8, "qqmusic", |h, q| async move { providers::qqmusic_fetch(&h, &q).await });
@@ -715,7 +772,7 @@ pub fn result_from_text(source: &str, text: &str, duration: f64) -> Option<Lyric
         return Some(res);
     }
     if let Some(lines) = parse_enhanced_lrc(text, duration) {
-        let kind = if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) { "word" } else { "line" };
+        let kind = if has_real_word_timing(&lines) { "word" } else { "line" };
         return Some(LyricsResult::found(source, kind, add_gaps(lines, duration)));
     }
     let timed = lines_from_lrc(text);
@@ -955,6 +1012,21 @@ mod tests {
         assert_eq!((result.source.as_str(), result.kind.as_str()), (EXTRA_SOURCE, "word"));
         assert_eq!(result.lines.iter().filter(|l| !l.text().is_empty()).count(), 2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tier_ranking_is_word_then_line_then_plain() {
+        let word = LyricsResult::found("KuGou", "word", vec![]);
+        let line = LyricsResult::found("BetterLyrics", "line", vec![]);
+        let plain = LyricsResult::found("BetterLyrics", "plain", vec![]);
+        // Lower-priority word always beats higher-priority line or plain
+        assert!(better_result(&word, &(0, line.clone()), 8));
+        assert!(better_result(&word, &(0, plain.clone()), 8));
+        // Line always beats plain regardless of provider priority
+        assert!(better_result(&line, &(0, plain.clone()), 8));
+        // Plain never beats line or word
+        assert!(!better_result(&plain, &(8, line), 0));
+        assert!(!better_result(&plain, &(8, word), 0));
     }
 
     #[tokio::test]
