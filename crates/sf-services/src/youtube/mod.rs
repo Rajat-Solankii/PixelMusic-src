@@ -42,7 +42,7 @@ pub use catalog::radio_playlist_id;
 pub use import::{ImportResult, ImportSource};
 pub use library::{HISTORY, LIBRARY_ARTISTS, LIKED_ALBUMS, LIKED_MUSIC, LIKED_PLAYLISTS, liked_music};
 pub use models::*;
-pub use mutations::Rating;
+pub use mutations::{PlaylistPrivacy, Rating};
 pub use stream::{COOLDOWN as STREAM_COOLDOWN, Ciphered, Refusal, choose as choose_stream, parse_player, valid_until};
 
 /// The YouTube Music side of the app. Anonymous until `set_account`; browse and search work either way,

@@ -60,7 +60,7 @@ impl LibraryService {
             return self.create_playlist_from(title, uris);
         }
         let title = if title.trim().is_empty() { mf_i18n::t("Smart Mix") } else { title.trim().to_owned() };
-        self.create_youtube_playlist_then(title, uris, |service, playlist_id| {
+        self.create_youtube_playlist_then(title, uris, crate::youtube::PlaylistPrivacy::Private, |service, playlist_id| {
             let mut mixes = service.saved_mixes();
             mixes.push(SavedMix { uri: playlist_uri(&playlist_id), created: unix_now() });
             service.write_saved_mixes(&mixes);

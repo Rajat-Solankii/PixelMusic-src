@@ -351,3 +351,41 @@ async fn local_playlists_stay_local_until_copied_to_youtube_music() {
     assert!(!library.youtube_playlist_named("A name nobody has"));
     let _ = std::fs::remove_dir_all(&f.dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_playlists_honors_public_private_unlisted_and_local() {
+    use sf_services::PlaylistVisibility;
+
+    let f = fixture_services().await;
+    let auth = f.auth(f.server.youtube());
+    let library = library(&f, &auth);
+    auth.youtube_sign_in_with_cookies(COOKIES).unwrap();
+    wait_for("sign-in", || auth.is_youtube_signed_in()).await;
+    wait_for("library", || !library.youtube_loading()).await;
+
+    // Local stays on this computer even when signed in to YouTube Music.
+    library.create_playlist_with_visibility("Keep local".into(), None, PlaylistVisibility::Local);
+    assert!(library.local_playlists().iter().any(|playlist| playlist.title == "Keep local"));
+    assert!(f.server.requests_to("playlist/create").is_empty());
+
+    // Public, Private, and Unlisted send their matching privacyStatus to YouTube Music.
+    let cases = [
+        ("Pub", PlaylistVisibility::Public, "PUBLIC"),
+        ("Priv", PlaylistVisibility::Private, "PRIVATE"),
+        ("Unlist", PlaylistVisibility::Unlisted, "UNLISTED"),
+    ];
+    for (index, (title, visibility, expected)) in cases.iter().enumerate() {
+        library.create_playlist_with_visibility((*title).into(), None, *visibility);
+        wait_for(title, || f.server.requests_to("playlist/create").len() == index + 1).await;
+        let body = &f.server.requests_to("playlist/create")[index].body;
+        assert_eq!((body["title"].as_str(), body["privacyStatus"].as_str()), (Some(*title), Some(*expected)));
+    }
+
+    assert_eq!(PlaylistVisibility::parse("public"), PlaylistVisibility::Public);
+    assert_eq!(PlaylistVisibility::parse("unlisted"), PlaylistVisibility::Unlisted);
+    assert_eq!(PlaylistVisibility::parse("local"), PlaylistVisibility::Local);
+    assert_eq!(PlaylistVisibility::parse("private"), PlaylistVisibility::Private);
+    assert_eq!(PlaylistVisibility::parse("unknown"), PlaylistVisibility::Private);
+
+    let _ = std::fs::remove_dir_all(&f.dir);
+}

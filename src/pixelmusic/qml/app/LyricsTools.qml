@@ -387,12 +387,30 @@ Row {
 
         function pick(index) {
             const err = Lyrics.applyResult(index)
+            if (err === "__async__") {
+                error = ""
+                return
+            }
             if (err !== "") {
                 error = err
                 return
             }
             close()
             root.say(I18n.t("Lyrics updated"))
+        }
+
+        Connections {
+            target: Lyrics
+            function onApplyFinished(err) {
+                if (!search.opened)
+                    return
+                if (err !== "") {
+                    search.error = err
+                    return
+                }
+                search.close()
+                root.say(I18n.t("Lyrics updated"))
+            }
         }
 
         contentItem: Item {
@@ -495,7 +513,7 @@ Row {
                                         }
                                         Label {
                                             Layout.fillWidth: true
-                                            text: [hit.modelData.artist ?? "", hit.modelData.album ?? ""].filter(s => s !== "").join(" • ")
+                                            text: [hit.modelData.artist ?? "", hit.modelData.album ?? "", hit.modelData.source ?? ""].filter(s => s !== "").join(" • ")
                                             type: "bodySmall"
                                             color: Theme.fgSurfaceVariant
                                             elide: Text.ElideRight
@@ -511,18 +529,20 @@ Row {
                                         color: Theme.fgSurfaceVariant
                                     }
                                     Rectangle {
+                                        readonly property bool isTtml: (hit.modelData.source ?? "") === "lrc.red"
                                         implicitWidth: badge.implicitWidth + 16
                                         implicitHeight: 24
                                         radius: 8
-                                        color: hit.synced ? Theme.primaryContainer : Theme.surfaceContainer
+                                        color: hit.synced || isTtml ? Theme.primaryContainer : Theme.surfaceContainer
                                         Label {
                                             id: badge
                                             anchors.centerIn: parent
-                                            text: hit.modelData.instrumental && !hit.synced && (hit.modelData.plain ?? "") === ""
+                                            text: isTtml ? I18n.t("TTML")
+                                                  : hit.modelData.instrumental && !hit.synced && (hit.modelData.plain ?? "") === ""
                                                   ? I18n.t("INSTRUMENTAL") : hit.synced ? I18n.t("SYNCED") : I18n.t("PLAIN")
                                             type: "labelSmall"
                                             weight: 700
-                                            color: hit.synced ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
+                                            color: hit.synced || isTtml ? Theme.fgPrimaryContainer : Theme.fgSurfaceVariant
                                         }
                                     }
                                 }
@@ -539,7 +559,7 @@ Row {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             visible: !Lyrics.searching && results.count === 0
-                            text: Lyrics.searchError !== "" ? Lyrics.searchError : I18n.t("Search LRCLIB by song title and artist")
+                            text: Lyrics.searchError !== "" ? Lyrics.searchError : I18n.t("Search LRCLIB and lrc.red by song title and artist")
                             color: Theme.fgSurfaceVariant
                         }
                     }
@@ -572,7 +592,7 @@ Row {
         id: importDialog
         title: I18n.t("Import lyrics")
         fileMode: FileDialog.OpenFile
-        nameFilters: [I18n.t("Lyrics ({0})", "*.lrc *.txt"), I18n.t("All files ({0})", "*")]
+        nameFilters: [I18n.t("Lyrics ({0})", "*.lrc *.ttml *.txt"), I18n.t("All files ({0})", "*")]
         onAccepted: {
             const err = Lyrics.importFile(selectedFile.toString())
             if (err !== "") {

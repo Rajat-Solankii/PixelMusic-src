@@ -314,7 +314,7 @@ Item {
 
         // Подсветка и заливка идут ровно по синхронизированной позиции: активна всегда строго одна текущая строка
         // untimed lyrics (YouTube Music, kind "plain": every line at t = 0): no line is current, the column stays put
-        const plain = Lyrics.kind === "plain"
+        const plain = !root.previewMode && Lyrics.kind === "plain"
         const at = plain ? -1 : pos
         let i = activeIndex
         if (i >= L.length || (i >= 0 && L[i].t > at) || i < -1) {

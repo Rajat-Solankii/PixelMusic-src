@@ -144,6 +144,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "createPlaylist"]
         fn create_playlist_with(self: &Library, title: &QString, track: &QMap_QString_QVariant);
+        /// visibility: "public" | "private" | "unlisted" | "local"; empty `track` creates an empty playlist.
+        #[qinvokable]
+        #[cxx_name = "createPlaylistWithOptions"]
+        fn create_playlist_with_options(
+            self: &Library,
+            title: &QString,
+            track: &QMap_QString_QVariant,
+            visibility: &QString,
+        );
         #[qinvokable]
         #[cxx_name = "createPlaylistFrom"]
         fn create_playlist_from(self: &Library, title: &QString, uris: &QStringList);
@@ -538,6 +547,14 @@ impl qobject::Library {
         let title = title.to_string().trim().to_owned();
         if !title.is_empty() {
             ctx().services.library.create_playlist(title, track_from_map(track));
+        }
+    }
+
+    fn create_playlist_with_options(&self, title: &QString, track: &QVariantMap, visibility: &QString) {
+        let title = title.to_string().trim().to_owned();
+        if !title.is_empty() {
+            let visibility = sf_services::PlaylistVisibility::parse(&visibility.to_string());
+            ctx().services.library.create_playlist_with_visibility(title, track_from_map(track), visibility);
         }
     }
 

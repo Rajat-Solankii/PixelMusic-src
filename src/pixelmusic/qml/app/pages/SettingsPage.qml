@@ -1816,17 +1816,44 @@ Page {
                 SettingRow {
                     visible: Settings.losslessStreams
                     title: I18n.t("Monochrome server")
-                    description: Settings.monochromeCheck === "ok" ? I18n.t("Answering. Lossless streams are available")
-                        : Settings.monochromeCheck === "down" ? I18n.t("Not answering. Songs play from YouTube Music for now")
-                        : Settings.monochromeCheck === "checking" ? I18n.t("Checking…")
-                        : I18n.t("Check whether the server answers")
-                    Button {
-                        text: I18n.t("Check")
-                        icon: "refresh"
-                        style: "outlined"
-                        size: "xs"
-                        enabled: Settings.monochromeCheck !== "checking"
-                        onClicked: Settings.checkMonochrome()
+                    description: Settings.monochromeSessionState === "verifying"
+                        ? I18n.t("Complete the verification check in the opened browser window…")
+                        : Settings.monochromeSessionState === "required" || Settings.monochromeCheck === "verificationRequired"
+                            ? I18n.t("Verification required — click Verify to complete the check in your browser")
+                            : Settings.monochromeSessionState === "failed" && Settings.monochromeSessionError !== ""
+                                ? Settings.monochromeSessionError
+                                : Settings.monochromeCheck === "ok"
+                                    ? (Settings.monochromeSessionState === "active"
+                                        ? I18n.t("Verified and answering. Lossless streams are available")
+                                        : I18n.t("Answering. Lossless streams are available"))
+                                    : Settings.monochromeCheck === "down"
+                                        ? I18n.t("Not answering. Songs play from YouTube Music for now")
+                                        : Settings.monochromeCheck === "checking"
+                                            ? I18n.t("Checking…")
+                                            : Settings.monochromeSessionState === "active"
+                                                ? I18n.t("Verification session active")
+                                                : I18n.t("Check whether the server answers or verify your session")
+                    RowLayout {
+                        spacing: 8
+                        Button {
+                            text: Settings.monochromeSessionState === "verifying" ? I18n.t("Cancel")
+                                : Settings.monochromeSessionState === "active" ? I18n.t("Re-verify")
+                                : I18n.t("Verify")
+                            icon: Settings.monochromeSessionState === "verifying" ? "close" : "lock_open"
+                            style: Settings.monochromeSessionState === "required" || Settings.monochromeCheck === "verificationRequired" ? "filled" : "tonal"
+                            size: "xs"
+                            onClicked: Settings.monochromeSessionState === "verifying"
+                                ? Settings.cancelMonochromeVerify()
+                                : Settings.verifyMonochrome()
+                        }
+                        Button {
+                            text: I18n.t("Check")
+                            icon: "refresh"
+                            style: "outlined"
+                            size: "xs"
+                            enabled: Settings.monochromeCheck !== "checking"
+                            onClicked: Settings.checkMonochrome()
+                        }
                     }
                 }
                 SettingRow {

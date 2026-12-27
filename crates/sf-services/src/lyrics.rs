@@ -1,6 +1,7 @@
 //! Тексты (исполнитель «services-extra»): по PlayerEvent::TrackChanged с задержкой 350 мс (пролистывание подряд
-//! не запускает поиск на каждый трек) → mf-lyrics: кэш → Spotify первым (ExtraLrc: сессия librespot, ответ
-//! color-lyrics разбирает mf-lyrics) → NetEase/Musixmatch/LRCLIB. Выпуски — без текстов. Ответ для сменившегося трека отбрасывается.
+//! не запускает поиск на каждый трек) → mf-lyrics: кэш → Spotify первым (ExtraLrc) → параллельные источники
+//! (lrc.red, BetterLyrics, LyricsPlus, Apple Music, Zarz-LRC/Mornye, AMLL TTML/NetEase, Musixmatch, LRCLIB, KuGou, QQ Music)
+//! → YouTube Music (обычный текст). Выпуски — без текстов. Ответ для сменившегося трека отбрасывается.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -135,6 +136,23 @@ impl LyricsService {
     /// LRCLIB search for the Search Lyrics dialog (the user's own query).
     pub async fn search(&self, query: &str) -> Result<Vec<mf_lyrics::sources::SearchHit>, String> {
         self.fetcher.search(query).await
+    }
+
+    /// Show this search hit (LRCLIB or lrc.red) for the playing song and cache it.
+    pub async fn apply_hit(&self, hit: &mf_lyrics::sources::SearchHit) -> Result<(), String> {
+        let track = self.player.snapshot().track.filter(|t| !t.track_id.is_empty());
+        let Some(track) = track else { return Err(mf_i18n::t("Nothing is playing")) };
+        let query = query_for(&track);
+        let result = self.fetcher.fetch_hit(hit, query.duration).await?;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let (fetcher, cached) = (self.fetcher.clone(), result.clone());
+        self.rt.spawn(async move {
+            if let Err(e) = fetcher.write_cache(&query.track_id, &cached).await {
+                tracing::warn!("lyrics: chosen hit for {} not cached: {e}", query.track_id);
+            }
+        });
+        self.set(track.track_id.clone(), LyricsStatus::Ok, Some(result));
+        Ok(())
     }
 
     /// Show this text for the playing song and keep it in the cache in place of what the sources found: a picked

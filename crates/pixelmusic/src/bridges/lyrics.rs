@@ -39,18 +39,23 @@ pub mod qobject {
         #[cxx_name = "searchChanged"]
         fn search_changed(self: Pin<&mut Lyrics>);
 
+        #[qsignal]
+        #[cxx_name = "applyFinished"]
+        fn apply_finished(self: Pin<&mut Lyrics>, error: QString);
+
         /// Ask the sources again for the playing song (past a cached "not found").
         #[qinvokable]
         fn retry(self: &Lyrics);
 
-        /// LRCLIB search by the user's query; the answer lands in searchResults.
+        /// Multi-source search (LRCLIB + lrc.red) by the user's query; the answer lands in searchResults.
         #[qinvokable]
         fn search(self: Pin<&mut Lyrics>, query: QString);
 
-        /// Use searchResults[index] for the playing song. "" or an error text.
+        /// Use searchResults[index] for the playing song. Emits applyFinished(error) when async (`lrc.red`),
+        /// or returns "" / error immediately for inline hits (`LRCLIB`).
         #[qinvokable]
         #[cxx_name = "applyResult"]
-        fn apply_result(self: &Lyrics, index: i32) -> QString;
+        fn apply_result(self: Pin<&mut Lyrics>, index: i32) -> QString;
 
         /// Use an .lrc/.txt file (file:// URL or path) for the playing song. "" or an error text.
         #[qinvokable]
@@ -145,10 +150,21 @@ impl qobject::Lyrics {
         self.search_changed();
     }
 
-    fn apply_result(&self, index: i32) -> QString {
-        let Some(hit) = usize::try_from(index).ok().and_then(|i| self.hits.get(i)) else { return QString::default() };
+    fn apply_result(self: Pin<&mut Self>, index: i32) -> QString {
+        let Some(hit) = usize::try_from(index).ok().and_then(|i| self.hits.get(i)).cloned() else {
+            return QString::default();
+        };
+        if hit.source == "lrc.red" && !hit.isrc.is_empty() {
+            let thread = self.qt_thread();
+            ctx().rt.spawn(async move {
+                let err = error_text(ctx().services.lyrics.apply_hit(&hit).await);
+                let _ = thread.queue(move |lyrics| lyrics.apply_finished(err));
+            });
+            return QString::from("__async__");
+        }
         let text = if hit.synced.trim().is_empty() { &hit.plain } else { &hit.synced };
-        error_text(ctx().services.lyrics.apply_text("LRCLIB", text))
+        let source = if hit.source.is_empty() { "LRCLIB" } else { &hit.source };
+        error_text(ctx().services.lyrics.apply_text(source, text))
     }
 
     fn import_file(&self, url: QString) -> QString {

@@ -2554,10 +2554,12 @@ name = "mf-lyrics"
 version = "1.0.0-beta"
 dependencies = [
  "aes 0.8.4",
+ "base64 0.22.1",
  "ecb",
  "futures",
  "hex",
  "md-5",
+ "quick-xml",
  "regex",
  "reqwest",
  "serde",

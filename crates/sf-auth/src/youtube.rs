@@ -22,8 +22,8 @@ const START_URL: &str =
 const SAPISID_COOKIES: [&str; 3] = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
 const POLL_INTERVAL: Duration = Duration::from_millis(1200);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A signed-in YouTube Music session. No derived Debug: `cookie` is a working secret.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,10 +196,10 @@ pub fn browser_path() -> Option<PathBuf> {
 }
 
 /// Kills the sign-in browser (and its child processes) however the sign-in ends, including cancellation.
-struct Browser(Child);
+pub(crate) struct Browser(pub(crate) Child);
 
 impl Browser {
-    fn exited(&mut self) -> bool {
+    pub(crate) fn exited(&mut self) -> bool {
         !matches!(self.0.try_wait(), Ok(None))
     }
 }
@@ -282,7 +282,7 @@ async fn wait_for_session(
     }
 }
 
-async fn targets(http: &reqwest::Client, port: u16) -> Option<Vec<Value>> {
+pub(crate) async fn targets(http: &reqwest::Client, port: u16) -> Option<Vec<Value>> {
     http.get(format!("http://127.0.0.1:{port}/json")).send().await.ok()?.json().await.ok()
 }
 
@@ -311,13 +311,13 @@ fn cookie_pairs(result: &Value) -> Vec<(String, String)> {
     pairs
 }
 
-struct Cdp {
-    socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    next_id: u64,
+pub(crate) struct Cdp {
+    pub(crate) socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    pub(crate) next_id: u64,
 }
 
 impl Cdp {
-    async fn call(&mut self, method: &str, params: Value) -> Option<Value> {
+    pub(crate) async fn call(&mut self, method: &str, params: Value) -> Option<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let request = json!({ "id": id, "method": method, "params": params }).to_string();
@@ -338,7 +338,7 @@ impl Cdp {
         .ok()?
     }
 
-    async fn evaluate(&mut self, expression: &str) -> Option<String> {
+    pub(crate) async fn evaluate(&mut self, expression: &str) -> Option<String> {
         let result = self.call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await?;
         result["result"]["value"].as_str().map(str::to_owned)
     }

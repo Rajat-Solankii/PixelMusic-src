@@ -39,7 +39,7 @@ const LRCLIB_HEADER: (&str, &str) = ("Lrclib-Client", "pixelmusic");
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]
-enum HttpError {
+pub(crate) enum HttpError {
     Status(u16),
     Net(String),
     Json(String),
@@ -77,10 +77,14 @@ fn error_chain(e: &reqwest::Error) -> String {
 }
 
 /// Запрос с повторами при сетевой ошибке и 5xx; тело — UTF-8 с заменой битых байтов.
-async fn http_text(build: impl Fn() -> reqwest::RequestBuilder) -> Result<String, HttpError> {
+pub(crate) async fn http_text(build: impl Fn() -> reqwest::RequestBuilder) -> Result<String, HttpError> {
+    http_text_ua(crate::USER_AGENT, build).await
+}
+
+pub(crate) async fn http_text_ua(user_agent: &str, build: impl Fn() -> reqwest::RequestBuilder) -> Result<String, HttpError> {
     let mut attempt = 0;
     loop {
-        let req = build().header(USER_AGENT, crate::USER_AGENT);
+        let req = build().header(USER_AGENT, user_agent);
         let err = match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
@@ -106,12 +110,25 @@ async fn http_text(build: impl Fn() -> reqwest::RequestBuilder) -> Result<String
     }
 }
 
-async fn http_json(build: impl Fn() -> reqwest::RequestBuilder) -> Result<Value, HttpError> {
+/// Request that treats specific HTTP status codes (e.g. 401/404) as a miss (`Ok(None)`).
+pub(crate) async fn http_text_opt(
+    user_agent: &str,
+    miss_statuses: &[u16],
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<Option<String>, HttpError> {
+    match http_text_ua(user_agent, build).await {
+        Ok(body) => Ok(Some(body)),
+        Err(HttpError::Status(code)) if miss_statuses.contains(&code) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) async fn http_json(build: impl Fn() -> reqwest::RequestBuilder) -> Result<Value, HttpError> {
     let text = http_text(build).await?;
     serde_json::from_str(&text).map_err(|e| HttpError::Json(e.to_string()))
 }
 
-fn timeout() -> Duration {
+pub(crate) fn timeout() -> Duration {
     Duration::from_secs(TIMEOUT_SECS)
 }
 
@@ -536,16 +553,18 @@ fn pick_lrclib(found: &[Value], query: &LyricsQuery) -> Option<String> {
         .map(|c| c.lrc.to_owned())
 }
 
-/// One LRCLIB search answer for the Search Lyrics dialog.
+/// One lyrics search answer for the Search Lyrics dialog (`LRCLIB` or `lrc.red`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SearchHit {
     pub id: i64,
+    pub source: String,
+    pub isrc: String,
     pub title: String,
     pub artist: String,
     pub album: String,
     /// seconds
     pub duration: f64,
-    /// LRC with [mm:ss.xx] stamps, empty when the entry has no synced lyrics
+    /// LRC with [mm:ss.xx] stamps, empty when the entry has no synced lyrics (or is fetched on pick, e.g. lrc.red)
     pub synced: String,
     pub plain: String,
     pub instrumental: bool,
@@ -565,6 +584,8 @@ pub fn parse_lrclib_hits(found: &Value) -> Vec<SearchHit> {
             let name = |key: &str| Some(text_of(get(r, key)).trim()).filter(|s| *s != "null").unwrap_or("").to_owned();
             let hit = SearchHit {
                 id: get(r, "id").as_i64().unwrap_or(0),
+                source: "LRCLIB".into(),
+                isrc: String::new(),
                 title: name("trackName"),
                 artist: name("artistName"),
                 album: name("albumName"),

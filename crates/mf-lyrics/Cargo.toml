@@ -1,6 +1,6 @@
 [package]
 name = "mf-lyrics"
-description = "Синхронные тексты: Spotify, NetEase, Musixmatch, LRCLIB; разбор LRC, кэш"
+description = "Synced lyrics: Spotify, lrc.red, BetterLyrics, LyricsPlus, Apple Music, Zarz-LRC, NetEase/AMLL, Musixmatch, LRCLIB, KuGou, QQ Music; LRC/eLRC/TTML parsing, cache"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +21,5 @@ md-5.workspace = true
 aes.workspace = true
 ecb.workspace = true
 hex.workspace = true
+base64.workspace = true
+quick-xml.workspace = true

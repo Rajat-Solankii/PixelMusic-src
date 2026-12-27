@@ -3,12 +3,14 @@
 
 pub mod credentials;
 pub mod lastfm;
+pub mod monochrome;
 pub mod oauth;
 pub mod proxy;
 pub mod youtube;
 
 pub use credentials::{Lease, Loaded, ProxyPassword, Slot, Store};
 pub use lastfm::LastFmAccount;
+pub use monochrome::{MonochromeSession, MonochromeVerifyError};
 pub use oauth::{
     Flow, Grant, PLAYBACK_REDIRECT_PORT, StoredToken, TokenEndpointError, TokenResponse, WEB_REDIRECT_PORT,
 };

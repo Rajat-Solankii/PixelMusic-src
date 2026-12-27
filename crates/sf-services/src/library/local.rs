@@ -562,7 +562,7 @@ impl LibraryService {
         let yt = self.yt();
         let result: Result<String, crate::youtube::YouTubeError> = async {
             let create = || async {
-                let created = yt.create_playlist(&snapshot.title, &videos, false).await?;
+                let created = yt.create_playlist(&snapshot.title, &videos, crate::youtube::PlaylistPrivacy::Private).await?;
                 tracing::info!("local playlist “{}”: mirrored to YouTube Music {created}", snapshot.title);
                 Ok(created)
             };

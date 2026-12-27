@@ -6,6 +6,25 @@ use super::client::{Login, WEB_REMIX};
 use super::error::{Result, YouTubeError};
 use super::{YouTubeService, parsers};
 
+/// Visibility of a YouTube Music playlist (`playlist/create` `privacyStatus`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaylistPrivacy {
+    Public,
+    #[default]
+    Private,
+    Unlisted,
+}
+
+impl PlaylistPrivacy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "PUBLIC",
+            Self::Private => "PRIVATE",
+            Self::Unlisted => "UNLISTED",
+        }
+    }
+}
+
 /// A track's rating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rating {
@@ -65,9 +84,9 @@ impl YouTubeService {
         self.signed_post(endpoint, json!({ "channelIds": [channel_id] })).await.map(drop)
     }
 
-    /// A new playlist (private unless `public`), optionally with songs; returns its id.
-    pub async fn create_playlist(&self, title: &str, video_ids: &[String], public: bool) -> Result<String> {
-        let mut body = json!({ "title": title, "privacyStatus": if public { "PUBLIC" } else { "PRIVATE" } });
+    /// A new playlist with the given privacy status, optionally with songs; returns its id.
+    pub async fn create_playlist(&self, title: &str, video_ids: &[String], privacy: PlaylistPrivacy) -> Result<String> {
+        let mut body = json!({ "title": title, "privacyStatus": privacy.as_str() });
         if !video_ids.is_empty() {
             body["videoIds"] = json!(video_ids);
         }
@@ -128,5 +147,8 @@ mod tests {
         assert_eq!(Rating::Like.endpoint(), "like/like");
         assert_eq!(Rating::Dislike.endpoint(), "like/dislike");
         assert_eq!(Rating::None.endpoint(), "like/removelike");
+        assert_eq!(PlaylistPrivacy::Public.as_str(), "PUBLIC");
+        assert_eq!(PlaylistPrivacy::Private.as_str(), "PRIVATE");
+        assert_eq!(PlaylistPrivacy::Unlisted.as_str(), "UNLISTED");
     }
 }

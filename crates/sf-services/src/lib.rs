@@ -68,7 +68,7 @@ pub use devices::{DevicesEvent, DevicesService, DevicesSnapshot};
 pub use history::{HistoryEvent, HistoryService, PlayRecord};
 pub use lastfm::{LastFmEvent, LastFmService, LastFmSnapshot};
 pub use home::{HomeService, HomeSnapshot};
-pub use library::{FeedbackKind, LibraryEvent, LibraryKind, LibraryService, PlaylistInfo};
+pub use library::{FeedbackKind, LibraryEvent, LibraryKind, LibraryService, PlaylistInfo, PlaylistVisibility};
 pub use lyrics::{LyricsService, LyricsSnapshot, LyricsStatus};
 pub use md3_model::{ListChange, PlaylistId};
 pub use releases::{NewRelease, ReleasesService, ReleasesSnapshot};
@@ -323,7 +323,7 @@ impl Services {
         // Last.fm keeps its session in the same credential store (slot LastFm); local playback is reported
         let lastfm = LastFmService::new(rt.clone(), settings.clone(), http.clone(), store.clone());
         lastfm.attach_player(player.clone());
-        let auth = AuthService::new(rt.clone(), settings.clone(), api.clone(), http.clone(), player.clone(), store);
+        let auth = AuthService::new(rt.clone(), settings.clone(), api.clone(), http.clone(), player.clone(), store.clone());
         let history = HistoryService::new(rt.clone(), auth.clone(), player.clone());
         let library =
             LibraryService::new(rt.clone(), auth.clone(), player.clone(), history.clone(), settings.clone());
@@ -370,6 +370,7 @@ impl Services {
         };
         // YouTube tracks may play from another catalog's copy (Monochrome FLAC, JioSaavn AAC) when Settings allow
         let streams = sources::SourceChain::new(youtube.clone(), http.clone());
+        streams.monochrome().attach_store(rt.clone(), store);
         // local files play through the same lane: their URIs are answered with the file, the rest by `streams`
         let local = local::LocalFilesService::new(rt.clone());
         let lane_source = local::LaneSource::new(local.clone(), Some(Arc::new(streams.clone())));

@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::oauth::StoredToken;
 use crate::lastfm::LastFmAccount;
+use crate::monochrome::MonochromeSession;
 use crate::youtube::YouTubeAccount;
 
 /// Имя сервиса в хранилище ОС (Windows Credential Manager и т. п.).
@@ -38,13 +39,15 @@ pub enum Slot {
     YouTube,
     #[serde(rename = "lastfm")]
     LastFm,
+    #[serde(rename = "monochrome")]
+    Monochrome,
 }
 
 impl Slot {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 7;
     pub const SPOTIFY: [Self; 3] = [Self::Shared, Self::Personal, Self::Playback];
     pub const ALL: [Self; Self::COUNT] =
-        [Self::Shared, Self::Personal, Self::Playback, Self::Proxy, Self::YouTube, Self::LastFm];
+        [Self::Shared, Self::Personal, Self::Playback, Self::Proxy, Self::YouTube, Self::LastFm, Self::Monochrome];
 
     fn index(self) -> usize {
         self as usize
@@ -58,6 +61,7 @@ impl Slot {
             Self::Proxy => "proxy-password",
             Self::YouTube => "youtube",
             Self::LastFm => "lastfm",
+            Self::Monochrome => "monochrome",
         }
     }
 }
@@ -70,6 +74,7 @@ pub enum Grant {
     Proxy(ProxyPassword),
     YouTube(YouTubeAccount),
     LastFm(LastFmAccount),
+    Monochrome(MonochromeSession),
 }
 
 impl Grant {
@@ -85,6 +90,7 @@ impl Grant {
             (Slot::YouTube, Self::YouTube(account)) => account.sapisid().is_some(),
             // the keys alone are saved before the browser sign-in
             (Slot::LastFm, Self::LastFm(account)) => account.has_keys(),
+            (Slot::Monochrome, Self::Monochrome(session)) => session.is_valid(),
             _ => false,
         }
     }
@@ -789,8 +795,19 @@ mod tests {
     #[tokio::test]
     async fn all_grants_survive_restart_and_markers_hold_no_secrets() {
         let f = Fixture::new();
-        let grants =
-            [web(DUMMY_SHARED_CLIENT), web("dummy-personal-client"), playback(), proxy_password(), youtube(), lastfm()];
+        let monochrome = Grant::Monochrome(MonochromeSession {
+            session: "dummy-monochrome-session".into(),
+            expires: 1_900_000_000,
+        });
+        let grants = [
+            web(DUMMY_SHARED_CLIENT),
+            web("dummy-personal-client"),
+            playback(),
+            proxy_password(),
+            youtube(),
+            lastfm(),
+            monochrome,
+        ];
         for (slot, grant) in Slot::ALL.into_iter().zip(grants.iter()) {
             f.store.lease(slot).save(grant.clone()).await.unwrap();
             let marker = std::fs::read_to_string(f.store.marker_path(slot)).unwrap();
@@ -875,8 +892,19 @@ mod tests {
         .unwrap();
         let store = Store::new(f.state.clone());
         assert_eq!(store.backend_name(), "keyring");
-        let grants =
-            [web(DUMMY_SHARED_CLIENT), web("dummy-personal-client"), playback(), proxy_password(), youtube(), lastfm()];
+        let monochrome = Grant::Monochrome(MonochromeSession {
+            session: "dummy-monochrome-session".into(),
+            expires: 1_900_000_000,
+        });
+        let grants = [
+            web(DUMMY_SHARED_CLIENT),
+            web("dummy-personal-client"),
+            playback(),
+            proxy_password(),
+            youtube(),
+            lastfm(),
+            monochrome,
+        ];
         for (slot, grant) in Slot::ALL.into_iter().zip(grants.iter()) {
             store.lease(slot).save(grant.clone()).await.unwrap();
         }

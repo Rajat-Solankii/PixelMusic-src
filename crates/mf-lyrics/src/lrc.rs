@@ -8,7 +8,7 @@ use crate::text::{ends_with_cjk, is_meta_line, py_isspace, py_splitlines, py_str
 use crate::{GAP_MIN, Line, Word};
 
 static LRC_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([0-9]+):([0-9]+(?:[.:][0-9]+)?)\]").unwrap());
-static LRC_WORD_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[0-9]+:[0-9]+(?:[.:][0-9]+)?>").unwrap());
+static LRC_WORD_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([0-9]+):([0-9]+(?:[.:][0-9]+)?)>").unwrap());
 static YRC_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[([0-9]+),([0-9]+)\](.*)$").unwrap());
 static YRC_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([0-9]+),([0-9]+),[0-9]+\)([^(]*)").unwrap());
 
@@ -40,6 +40,156 @@ pub fn lines_from_lrc(lrc: &str) -> Vec<(f64, String)> {
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out
+}
+
+/// Enhanced LRC (`[mm:ss.xx]<mm:ss.xx>word <mm:ss.xx>word` or eLRC with closing `<mm:ss.xx>`).
+/// Returns `Some(lines)` only when at least one sung line contains inline `<mm:ss.xx>` word timestamps;
+/// lines carry `i = false` for word-synced lines. Standard line-only LRC returns `None`.
+pub fn parse_enhanced_lrc(lrc: &str, duration: f64) -> Option<Vec<Line>> {
+    struct RawLine {
+        start: f64,
+        text: String,
+        /// (text, start, explicit_end)
+        syllables: Vec<(String, f64, Option<f64>)>,
+    }
+
+    let mut raw_lines: Vec<RawLine> = Vec::new();
+    let mut saw_word_tags = false;
+
+    for raw in py_splitlines(lrc) {
+        let stamps: Vec<f64> = LRC_TAG
+            .captures_iter(raw)
+            .filter_map(|c| {
+                let m: u64 = c[1].parse().ok()?;
+                let s: f64 = c[2].replace(':', ".").parse().ok()?;
+                Some((m * 60) as f64 + s)
+            })
+            .collect();
+        if stamps.is_empty() {
+            continue;
+        }
+        let body = LRC_TAG.replace_all(raw, "");
+        let body = py_strip(&body);
+        if body.is_empty() {
+            for start in stamps {
+                raw_lines.push(RawLine { start, text: String::new(), syllables: Vec::new() });
+            }
+            continue;
+        }
+
+        let mut syllables: Vec<(String, f64, Option<f64>)> = Vec::new();
+        let mut cursor = 0usize;
+        let mut pending_start: Option<f64> = None;
+        let mut line_has_tags = false;
+        let mut plain_buf = String::new();
+
+        for cap in LRC_WORD_TAG.captures_iter(body) {
+            line_has_tags = true;
+            let whole = cap.get(0).unwrap();
+            let piece = &body[cursor..whole.start()];
+            let m: u64 = match cap[1].parse() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let s: f64 = match cap[2].replace(':', ".").parse() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let tag_time = (m * 60) as f64 + s;
+            if !piece.is_empty() {
+                plain_buf.push_str(piece);
+                if let Some(ps) = pending_start {
+                    if piece.chars().all(py_isspace) {
+                        if let Some(prev) = syllables.last_mut()
+                            && !prev.0.chars().last().is_some_and(py_isspace)
+                        {
+                            prev.0.push(' ');
+                        }
+                    } else {
+                        syllables.push((piece.to_owned(), ps, Some(tag_time.max(ps))));
+                    }
+                } else if !piece.chars().all(py_isspace) {
+                    // Untimed prefix before the first word tag starts with the line timestamp.
+                    syllables.push((piece.to_owned(), stamps[0], Some(tag_time.max(stamps[0]))));
+                }
+            } else if let Some(prev) = syllables.last_mut()
+                && prev.2.is_none()
+            {
+                prev.2 = Some(tag_time.max(prev.1));
+            }
+            pending_start = Some(tag_time);
+            cursor = whole.end();
+        }
+
+        if line_has_tags {
+            let tail = &body[cursor..];
+            if !tail.is_empty() {
+                plain_buf.push_str(tail);
+                if let Some(ps) = pending_start
+                    && !tail.chars().all(py_isspace)
+                {
+                    syllables.push((tail.to_owned(), ps, None));
+                }
+            }
+            let text = py_strip(&plain_buf).to_owned();
+            if !text.is_empty() && !is_meta_line(&text) {
+                saw_word_tags |= !syllables.is_empty();
+                for (idx, start) in stamps.into_iter().enumerate() {
+                    let shift = if idx == 0 { 0.0 } else { start - syllables.first().map(|s| s.1).unwrap_or(start) };
+                    let shifted = syllables
+                        .iter()
+                        .map(|(x, s, e)| (x.clone(), (s + shift).max(0.0), e.map(|v| (v + shift).max(0.0))))
+                        .collect();
+                    raw_lines.push(RawLine { start, text: text.clone(), syllables: shifted });
+                }
+            }
+        } else {
+            let text = py_strip(body).to_owned();
+            if !text.is_empty() && !is_meta_line(&text) {
+                for start in stamps {
+                    raw_lines.push(RawLine { start, text: text.clone(), syllables: Vec::new() });
+                }
+            }
+        }
+    }
+
+    if !saw_word_tags {
+        return None;
+    }
+
+    raw_lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut out = Vec::new();
+    for (idx, item) in raw_lines.iter().enumerate() {
+        if item.text.is_empty() {
+            continue;
+        }
+        let next_start = raw_lines.get(idx + 1).map(|r| r.start).unwrap_or_else(|| {
+            if duration > item.start { duration } else { item.start + 6.0 }
+        });
+        if item.syllables.is_empty() {
+            out.extend(build_from_timed_lines(&[(item.start, item.text.clone())], next_start));
+            continue;
+        }
+        let line_fallback_end = (next_start - 0.05).max(item.start + 0.5).min(item.start + 9.0);
+        let mut timed: Vec<(String, f64, f64)> = Vec::with_capacity(item.syllables.len());
+        for (i, (x, s, e)) in item.syllables.iter().enumerate() {
+            let next_syl = item.syllables.get(i + 1).map(|next| next.1);
+            let mut end = e.or(next_syl).unwrap_or(line_fallback_end);
+            if end < *s {
+                end = *s;
+            }
+            if end == *s && i + 1 == item.syllables.len() {
+                end = line_fallback_end.max(*s + 0.15);
+            }
+            timed.push((x.clone(), *s, end));
+        }
+        let words = group_syllables(&timed);
+        if let Some(last) = words.last() {
+            let e = round3(item.start.max(last.e));
+            out.push(Line::words(round3(item.start), e, words, false));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Построчный текст → строки со словами, интерполированными по длине (i = true). Мета-строки (автор, композитор…) выкидываются.
@@ -270,5 +420,20 @@ mod tests {
         // каждый иероглиф — отдельное слово; конец строки — по последнему слову
         assert_eq!(words(&lines[1]).len(), 2);
         assert_eq!(lines[1].end(), 4.2);
+    }
+
+    #[test]
+    fn enhanced_lrc_keeps_word_and_syllable_timings() {
+        let enhanced = "[00:01.00]<00:01.00>Hel<00:01.40>lo <00:02.00>world<00:02.80>\n[00:04.00]<00:04.00>Next <00:04.50>line";
+        let lines = parse_enhanced_lrc(enhanced, 10.0).unwrap();
+        assert_eq!(lines.len(), 2);
+        let Line::Words { t, e, w, i } = &lines[0] else { panic!("expected word line") };
+        assert!(!i);
+        assert_eq!((*t, *e), (1.0, 2.8));
+        assert_eq!(w[0], Word { x: "Hello ".into(), s: 1.0, e: 2.0, p: Some(vec![(3, 1.0, 1.4), (2, 1.4, 2.0)]) });
+        assert_eq!(w[1], Word { x: "world".into(), s: 2.0, e: 2.8, p: None });
+        assert!(lines[1].end() > 4.5);
+
+        assert!(parse_enhanced_lrc("[00:01.00]Plain line synced", 10.0).is_none());
     }
 }

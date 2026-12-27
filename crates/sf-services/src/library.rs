@@ -86,6 +86,35 @@ pub struct PlaylistInfo {
     pub followed: bool,
 }
 
+/// Where a new playlist is saved and who can see it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaylistVisibility {
+    Public,
+    #[default]
+    Private,
+    Unlisted,
+    Local,
+}
+
+impl PlaylistVisibility {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "public" => Self::Public,
+            "unlisted" => Self::Unlisted,
+            "local" => Self::Local,
+            _ => Self::Private,
+        }
+    }
+
+    pub fn youtube_privacy(self) -> crate::youtube::PlaylistPrivacy {
+        match self {
+            Self::Public => crate::youtube::PlaylistPrivacy::Public,
+            Self::Unlisted => crate::youtube::PlaylistPrivacy::Unlisted,
+            Self::Private | Self::Local => crate::youtube::PlaylistPrivacy::Private,
+        }
+    }
+}
+
 // события короткоживущие (broadcast), упаковка трека в Box только усложнила бы сопоставление в мостах
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
@@ -2307,16 +2336,16 @@ impl LibraryService {
     }
 
     /// Новый плейлист в начале библиотеки.
-    async fn create(&self, title: &str) -> Result<models::Playlist, ApiError> {
+    async fn create(&self, title: &str, public: bool) -> Result<models::Playlist, ApiError> {
         let api = self.auth.api();
-        let playlist = match playlist_session::create(&api, &self.player, title, false).await {
+        let playlist = match playlist_session::create(&api, &self.player, title, public).await {
             Some(created) => {
                 let mut playlist = created?;
                 playlist.owner.display_name =
                     self.auth.account().map(|account| account.display_name).filter(|name| !name.is_empty());
                 playlist
             }
-            None => self.client(Operation::PlaylistCreation).await?.create_playlist(title, false, "").await?,
+            None => self.client(Operation::PlaylistCreation).await?.create_playlist(title, public, "").await?,
         };
         api.observe_playlist(&playlist);
         Ok(playlist)
@@ -2364,10 +2393,45 @@ impl LibraryService {
             let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
             return self.create_youtube_playlist(title, vec![track.uri.clone()]);
         }
+        self.spawn_spotify_playlist(title, track, false);
+    }
+
+    /// Create a playlist with an explicit destination/privacy (`public`, `private`, `unlisted`, or `local`).
+    pub fn create_playlist_with_visibility(
+        &self,
+        title: String,
+        track: Option<TrackItem>,
+        visibility: PlaylistVisibility,
+    ) {
+        if visibility == PlaylistVisibility::Local {
+            let uris = track.iter().map(TrackItem::play_uri).collect();
+            self.create_local_playlist(title, uris, track);
+            return;
+        }
+        let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
+        let privacy = visibility.youtube_privacy();
+        if self.creates_local() {
+            if track.as_ref().is_some_and(|track| !yt::is_youtube(&track.uri)) {
+                let uris = track.iter().map(TrackItem::play_uri).collect();
+                self.create_local_playlist(title, uris, track);
+                return;
+            }
+            let uris = track.iter().map(|track| track.uri.clone()).collect();
+            self.create_youtube_playlist_with_privacy(title, uris, privacy);
+            return;
+        }
+        if let Some(track) = track.as_ref().filter(|track| yt::is_youtube(&track.uri)) {
+            self.create_youtube_playlist_with_privacy(title, vec![track.uri.clone()], privacy);
+            return;
+        }
+        self.spawn_spotify_playlist(title, track, visibility == PlaylistVisibility::Public);
+    }
+
+    fn spawn_spotify_playlist(&self, title: String, track: Option<TrackItem>, public: bool) {
         let title = if title.trim().is_empty() { mf_i18n::t("New playlist") } else { title.trim().to_owned() };
         let generation = self.generation();
         self.spawn(move |service| async move {
-            match service.create(&title).await {
+            match service.create(&title, public).await {
                 Ok(playlist) => {
                     if !service.adopt_created(&playlist, generation) {
                         return;
@@ -2408,7 +2472,7 @@ impl LibraryService {
         let generation = self.generation();
         self.spawn(move |service| async move {
             let result = async {
-                let mut playlist = service.create(&title).await?;
+                let mut playlist = service.create(&title, false).await?;
                 let api = service.auth.api();
                 let add = Change::Add { uris: uris.clone(), at: None };
                 match playlist_session::change(&api, &service.player, &playlist.id, add).await {

@@ -749,14 +749,25 @@ impl LibraryService {
 
     /// A new private YouTube Music playlist with these songs (YouTube ones only).
     pub fn create_youtube_playlist(&self, title: String, uris: Vec<String>) {
-        self.create_youtube_playlist_then(title, uris, |_, _| {});
+        self.create_youtube_playlist_with_privacy(title, uris, crate::youtube::PlaylistPrivacy::Private);
     }
 
-    /// `create_youtube_playlist`, then `created` with the new playlist's id (before the library is read again).
+    /// A new YouTube Music playlist with the given privacy status and songs (YouTube ones only).
+    pub fn create_youtube_playlist_with_privacy(
+        &self,
+        title: String,
+        uris: Vec<String>,
+        privacy: crate::youtube::PlaylistPrivacy,
+    ) {
+        self.create_youtube_playlist_then(title, uris, privacy, |_, _| {});
+    }
+
+    /// `create_youtube_playlist_with_privacy`, then `created` with the new playlist's id (before the library is read again).
     pub(super) fn create_youtube_playlist_then(
         &self,
         title: String,
         uris: Vec<String>,
+        privacy: crate::youtube::PlaylistPrivacy,
         created: impl FnOnce(&LibraryService, String) + Send + 'static,
     ) {
         if !self.yt_signed_in_or_notice() {
@@ -764,7 +775,7 @@ impl LibraryService {
         }
         let videos = self.yt_videos(&uris);
         self.spawn(move |service| async move {
-            match service.yt().create_playlist(&title, &videos, false).await {
+            match service.yt().create_playlist(&title, &videos, privacy).await {
                 Ok(playlist_id) => {
                     created(&service, playlist_id);
                     service.notice(mf_i18n::tf("Playlist “{0}” created", &[&title]));

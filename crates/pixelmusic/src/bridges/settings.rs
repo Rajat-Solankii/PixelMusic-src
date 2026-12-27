@@ -161,8 +161,11 @@ pub mod qobject {
         #[qproperty(QString, taskbar_positions, cxx_name = "taskbarPositions", READ, WRITE = set_taskbar_positions, NOTIFY = taskbar_positions_changed)]
         #[qproperty(QStringList, audio_devices, cxx_name = "audioDevices", READ, NOTIFY = audio_devices_changed)]
         #[qproperty(QMap_QString_QVariant, cache_usage, cxx_name = "cacheUsage", READ, NOTIFY = cache_usage_changed)]
-        /// checkMonochrome: "" (not checked) | "checking" | "ok" | "down"
+        /// checkMonochrome: "" (not checked) | "checking" | "ok" | "verificationRequired" | "down"
         #[qproperty(QString, monochrome_check, cxx_name = "monochromeCheck", READ, NOTIFY = monochrome_check_changed)]
+        /// Monochrome interactive verification session: "inactive" | "verifying" | "active" | "required" | "failed"
+        #[qproperty(QString, monochrome_session_state, cxx_name = "monochromeSessionState", READ, NOTIFY = monochrome_session_changed)]
+        #[qproperty(QString, monochrome_session_error, cxx_name = "monochromeSessionError", READ, NOTIFY = monochrome_session_changed)]
         #[qproperty(bool, engine_restart_pending, cxx_name = "engineRestartPending", READ, NOTIFY = engine_restart_pending_changed)]
         #[qproperty(QString, proxy_state, cxx_name = "proxyState", READ, NOTIFY = proxy_state_changed)]
         #[qproperty(QString, proxy_error, cxx_name = "proxyError", READ, NOTIFY = proxy_state_changed)]
@@ -618,6 +621,9 @@ pub mod qobject {
         #[cxx_name = "monochromeCheckChanged"]
         fn monochrome_check_changed(self: Pin<&mut Settings>);
         #[qsignal]
+        #[cxx_name = "monochromeSessionChanged"]
+        fn monochrome_session_changed(self: Pin<&mut Settings>);
+        #[qsignal]
         #[cxx_name = "engineRestartPendingChanged"]
         fn engine_restart_pending_changed(self: Pin<&mut Settings>);
         #[qsignal]
@@ -659,6 +665,16 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "checkMonochrome"]
         fn check_monochrome(self: Pin<&mut Settings>);
+        /// Open Monochrome's verification page in a visible browser window so the user can complete it.
+        #[qinvokable]
+        #[cxx_name = "verifyMonochrome"]
+        fn verify_monochrome(self: Pin<&mut Settings>);
+        #[qinvokable]
+        #[cxx_name = "cancelMonochromeVerify"]
+        fn cancel_monochrome_verify(self: Pin<&mut Settings>);
+        #[qinvokable]
+        #[cxx_name = "clearMonochromeSession"]
+        fn clear_monochrome_session(self: Pin<&mut Settings>);
         /// Применить прокси (пароль — в хранилище секретов, не в настройки).
         #[qinvokable]
         #[cxx_name = "applyProxy"]
@@ -738,6 +754,8 @@ macro_rules! settings {
             audio_devices: QStringList,
             cache_usage: QVariantMap,
             monochrome_check: QString,
+            monochrome_session_state: QString,
+            monochrome_session_error: QString,
             engine_restart_pending: bool,
             proxy_state: QString,
             proxy_error: QString,
@@ -755,6 +773,8 @@ macro_rules! settings {
                     audio_devices: QStringList::default(),
                     cache_usage: QVariantMap::default(),
                     monochrome_check: QString::default(),
+                    monochrome_session_state: QString::from("inactive"),
+                    monochrome_session_error: QString::default(),
                     engine_restart_pending: false,
                     proxy_state: QString::default(),
                     proxy_error: QString::default(),
@@ -1004,6 +1024,7 @@ impl qobject::Settings {
         ctx().rt.spawn(async move {
             let state = match monochrome.check().await {
                 Ok(()) => "ok",
+                Err(sf_services::sources::SourceError::Status(401 | 403)) => "verificationRequired",
                 Err(error) => {
                     tracing::info!("monochrome check: {error}");
                     "down"
@@ -1011,6 +1032,30 @@ impl qobject::Settings {
             };
             let _ = thread.queue(move |settings| settings.set_monochrome_check(state));
         });
+    }
+
+    fn verify_monochrome(self: Pin<&mut Self>) {
+        let monochrome = ctx().services.streams.monochrome().clone();
+        monochrome.start_verify(&ctx().rt);
+    }
+
+    fn cancel_monochrome_verify(self: Pin<&mut Self>) {
+        ctx().services.streams.monochrome().cancel_verify();
+    }
+
+    fn clear_monochrome_session(self: Pin<&mut Self>) {
+        ctx().services.streams.monochrome().clear_session();
+    }
+
+    fn on_monochrome_session(mut self: Pin<&mut Self>, snapshot: sf_services::sources::monochrome::MonochromeSessionSnapshot) {
+        let state = QString::from(snapshot.state.as_str());
+        let error = QString::from(snapshot.error_text.as_str());
+        if self.monochrome_session_state != state || self.monochrome_session_error != error {
+            let mut this = self.as_mut().rust_mut();
+            this.monochrome_session_state = state;
+            this.monochrome_session_error = error;
+            self.as_mut().monochrome_session_changed();
+        }
     }
 
     fn set_monochrome_check(mut self: Pin<&mut Self>, state: &str) {
@@ -1150,5 +1195,9 @@ impl cxx_qt::Initialize for qobject::Settings {
         let current = limits.borrow().clone();
         self.as_mut().on_web_api_limits(current);
         forward_watch(self.qt_thread(), limits, Self::on_web_api_limits);
+        let mono = ctx().services.streams.monochrome().watch_session();
+        let current = mono.borrow().clone();
+        self.as_mut().on_monochrome_session(current);
+        forward_watch(self.qt_thread(), mono, Self::on_monochrome_session);
     }
 }
