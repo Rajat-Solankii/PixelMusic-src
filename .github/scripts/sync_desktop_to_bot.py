@@ -72,7 +72,11 @@ def fetch_github_release(tag: str) -> dict:
         if tag
         else f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "PixelMusicSync/1.0"})
+    headers = {"User-Agent": "PixelMusicSync/1.0", "Accept": "application/vnd.github+json"}
+    gh_token = os.environ.get("GH_TOKEN", "").strip()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
