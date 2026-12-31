@@ -18,7 +18,7 @@ from pathlib import Path
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.tl.functions.channels import GetForumTopicsRequest
+from telethon.tl.functions.messages import GetForumTopicsRequest
 from telethon.tl.types import DocumentAttributeFilename
 
 GROUP_ID = -1003765325445  # @PixelMusicApp
