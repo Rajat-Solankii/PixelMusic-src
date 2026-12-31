@@ -1,0 +1,31 @@
+name: Sync Android APKs to Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      fallback_github:
+        description: "If a channel has no APKs in @PixelMusicApp topics, upload from ianshulyadav/PixelMusic"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync Android Stable & Beta to @thePixelMusicBot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Telethon
+        run: python3 -m pip install --quiet telethon cryptg
+      - name: Sync latest Android APKs to bot
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_STRING_SESSION: ${{ secrets.TELEGRAM_STRING_SESSION }}
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          FALLBACK_GITHUB: ${{ inputs.fallback_github }}
+        run: python3 .github/scripts/sync_android_to_bot.py
