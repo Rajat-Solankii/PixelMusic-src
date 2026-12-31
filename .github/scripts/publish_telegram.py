@@ -231,7 +231,6 @@ async def publish(dist: Path) -> None:
     from pyrogram.enums import ParseMode
 
     mode = os.environ.get("MODE", "summary").strip().lower()
-    chat_id = parse_chat_id(os.environ["TELEGRAM_CHAT_ID"])
     raw_thread_id = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
     thread_id = int(raw_thread_id) if raw_thread_id.isdigit() else None
     bot_token = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -252,19 +251,13 @@ async def publish(dist: Path) -> None:
         max_concurrent_transmissions=4,
         sleep_threshold=60,
     ) as app:
-        try:
-            resolved_chat = await app.get_chat(chat_id)
-        except Exception:
-            print(
-                f"ERROR: Could not resolve Telegram chat {chat_id!r}. Check that the bot is an admin of the "
-                "channel with Post Messages permission, or use a public @username.",
-                file=sys.stderr,
-            )
-            raise
-        target = resolved_chat.id
-        print(f"Resolved channel: {resolved_chat.title} ({target})", flush=True)
-
         if mode == "release-webhook":
+            admin_ids_raw = os.environ.get("TELEGRAM_ADMIN_IDS", "").strip()
+            admin_ids = [int(x.strip()) for x in admin_ids_raw.split(",") if x.strip().isdigit()]
+            if not admin_ids:
+                print("ERROR: TELEGRAM_ADMIN_IDS is empty; cannot DM release installers to admins.", flush=True)
+                sys.exit(1)
+
             raw_tag = (os.environ.get("TAG") or os.environ.get("VERSION") or "").strip()
             tag = raw_tag if raw_tag.lower().startswith("v") else f"v{raw_tag}"
             is_beta = bool(re.search(r"(alpha|beta|rc\d*|nightly|preview|pre-?release|test)", tag, re.I))
@@ -274,23 +267,51 @@ async def publish(dist: Path) -> None:
             if notes_path and Path(notes_path).is_file():
                 notes_body = Path(notes_path).read_text(encoding="utf-8").strip()
 
+            primary_admin_id = None
+            for aid in admin_ids:
+                try:
+                    bot_api_call(
+                        bot_token,
+                        "sendMessage",
+                        {
+                            "chat_id": aid,
+                            "text": f"📦 <b>PixelMusic Desktop {html.escape(tag)} ({channel})</b>\nUploading {len(packages_to_send)} installer(s)...",
+                            "parse_mode": "HTML",
+                            "disable_notification": True,
+                        },
+                    )
+                    if primary_admin_id is None:
+                        primary_admin_id = aid
+                except Exception as exc:
+                    print(f"Warning: could not message admin {aid}: {exc}", flush=True)
+
+            if primary_admin_id is None:
+                print("ERROR: None of the configured TELEGRAM_ADMIN_IDS could be messaged by the bot.", flush=True)
+                sys.exit(1)
+
+            other_admins = [aid for aid in admin_ids if aid != primary_admin_id]
+            print(
+                f"Uploading {len(packages_to_send)} installer(s) to primary admin DM {primary_admin_id} "
+                f"(and copying by file_id to {other_admins})...",
+                flush=True,
+            )
+
             cached_builds: list[dict] = []
             failed: list[str] = []
             for package in packages_to_send:
                 size_bytes = package.stat().st_size
-                print(f"Uploading {package.name} ({size_label(package)}) silently to build channel...", flush=True)
+                print(f"Uploading {package.name} ({size_label(package)})...", flush=True)
                 sent_msg = None
                 for attempt in range(1, 4):
                     try:
                         sent_msg = await app.send_document(
-                            chat_id=target,
+                            chat_id=primary_admin_id,
                             document=str(package),
                             file_name=package.name,
-                            reply_to_message_id=thread_id,
                             force_document=True,
                             disable_notification=True,
                         )
-                        print(f"Uploaded {package.name} (msg {sent_msg.id})", flush=True)
+                        print(f"Uploaded {package.name} to admin {primary_admin_id} (msg {sent_msg.id})", flush=True)
                         break
                     except Exception as exc:
                         print(f"[Attempt {attempt}/3] Failed uploading {package.name}: {exc}", flush=True)
@@ -300,14 +321,27 @@ async def publish(dist: Path) -> None:
                             await asyncio.sleep(5 * attempt)
                 if sent_msg is None:
                     continue
-                doc = resolve_bot_file_id(bot_token, target, sent_msg.id)
+                doc = resolve_bot_file_id(bot_token, primary_admin_id, sent_msg.id)
+                file_id = doc["file_id"]
+
+                for aid in other_admins:
+                    try:
+                        bot_api_call(
+                            bot_token,
+                            "sendDocument",
+                            {"chat_id": aid, "document": file_id, "disable_notification": True},
+                        )
+                        print(f"Copied {package.name} to admin {aid} via file_id", flush=True)
+                    except Exception as exc:
+                        print(f"Warning: could not copy {package.name} to admin {aid}: {exc}", flush=True)
+
                 variant = detect_desktop_variant(package.name)
                 cached_builds.append(
                     {
                         "channel": channel,
                         "variant": variant,
                         "version": tag,
-                        "fileId": doc["file_id"],
+                        "fileId": file_id,
                         "fileName": package.name,
                         "fileSize": doc.get("file_size") or size_bytes,
                         "mimeType": doc.get("mime_type") or "application/octet-stream",
@@ -322,7 +356,7 @@ async def publish(dist: Path) -> None:
             webhook_secret = os.environ.get("RELEASE_WEBHOOK_SECRET", "").strip()
             if not webhook_secret:
                 print(
-                    "::warning::RELEASE_WEBHOOK_SECRET is not set; installers were uploaded to the build channel "
+                    "::warning::RELEASE_WEBHOOK_SECRET is not set; installers were sent to admin DMs "
                     "but @thePixelMusicBot was NOT notified to cache/announce them.",
                     flush=True,
                 )
@@ -347,6 +381,19 @@ async def publish(dist: Path) -> None:
             if failed:
                 sys.exit(1)
             return
+
+        chat_id = parse_chat_id(os.environ["TELEGRAM_CHAT_ID"])
+        try:
+            resolved_chat = await app.get_chat(chat_id)
+        except Exception:
+            print(
+                f"ERROR: Could not resolve Telegram chat {chat_id!r}. Check that the bot is an admin of the "
+                "channel with Post Messages permission, or use a public @username.",
+                file=sys.stderr,
+            )
+            raise
+        target = resolved_chat.id
+        print(f"Resolved channel: {resolved_chat.title} ({target})", flush=True)
 
         summary = await app.send_message(
             chat_id=target,
