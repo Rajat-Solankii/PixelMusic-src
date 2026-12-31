@@ -210,14 +210,22 @@ async def main() -> None:
             sent_test += 1
             await asyncio.sleep(1.5)
 
-        # Fallback to ianshulyadav/PixelMusic GitHub releases only if a channel had 0 APKs in Telegram
-        if use_github_fallback and (sent_stable == 0 or sent_test == 0):
+        # Fallback to ianshulyadav/PixelMusic GitHub releases for any missing stable variants
+        # (e.g. arm64-v8a / armeabi-v7a / x86_64 when topic 2457 only has universal + vivo),
+        # or for beta only if topic 2 had 0 APKs.
+        if use_github_fallback:
             releases = [r for r in fetch_github_releases() if not r.get("draft")]
-            if sent_stable == 0:
-                stable_rel = next((r for r in releases if not r.get("prerelease") and not BETA_RE.search(r.get("tag_name", ""))), None)
-                if stable_rel:
-                    print(f"No stable APKs in Telegram topics; uploading from GitHub {stable_rel['tag_name']} -> @{BOT_USERNAME}", flush=True)
-                    sent_stable = await send_github_fallback(client, bot_entity, "stable", stable_rel)
+            stable_rel = next((r for r in releases if not r.get("prerelease") and not BETA_RE.search(r.get("tag_name", ""))), None)
+            if stable_rel:
+                missing_assets = [
+                    a for a in stable_rel.get("assets", [])
+                    if a.get("name", "").lower().endswith(".apk")
+                    and detect_variant(a["name"]) not in stable_apks
+                ]
+                if missing_assets:
+                    print(f"Uploading {len(missing_assets)} missing stable APK(s) from GitHub {stable_rel['tag_name']} -> @{BOT_USERNAME}", flush=True)
+                    partial_rel = {**stable_rel, "assets": missing_assets}
+                    sent_stable += await send_github_fallback(client, bot_entity, "stable", partial_rel)
             if sent_test == 0:
                 beta_rel = next((r for r in releases if r.get("prerelease") or BETA_RE.search(r.get("tag_name", ""))), None)
                 if beta_rel:
