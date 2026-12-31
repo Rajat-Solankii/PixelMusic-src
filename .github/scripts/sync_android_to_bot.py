@@ -22,7 +22,8 @@ from telethon.tl.functions.messages import GetForumTopicsRequest
 from telethon.tl.types import DocumentAttributeFilename
 
 GROUP_ID = -1003765325445  # @PixelMusicApp
-TEST_TOPIC_ID = 2          # https://t.me/PixelMusicApp/2
+STABLE_TOPIC_ID = 2457     # Download Apk
+TEST_TOPIC_ID = 2          # Beta-Release Apk
 BOT_USERNAME = "thePixelMusicBot"
 ANDROID_GITHUB_REPO = "ianshulyadav/PixelMusic"
 BETA_RE = re.compile(r"(#test\b|#beta\b|#alpha\b|\balpha\b|\bbeta\b|\brc\d*\b|\bnightly\b|\bpreview\b|\bpre-?release\b|\btest\b)", re.I)
@@ -144,67 +145,51 @@ async def main() -> None:
         except Exception as exc:
             print(f"  (could not list forum topics: {exc})", flush=True)
 
-        # 1) Find latest test/beta APKs in topic 2 (newest message date / version group)
-        test_apks: dict[str, tuple[object, str]] = {}
-        test_msgs = []
-        async for msg in client.iter_messages(group_entity, reply_to=TEST_TOPIC_ID, limit=120):
-            if not msg.document:
-                continue
-            fname = get_doc_filename(msg)
-            if not fname.lower().endswith(".apk"):
-                continue
-            test_msgs.append((msg, fname))
+        async def collect_topic_batch(topic_id: int, label: str) -> dict[str, tuple[object, str]]:
+            apks: list[tuple[object, str]] = []
+            all_msgs: list[object] = []
+            async for msg in client.iter_messages(group_entity, reply_to=topic_id, limit=80):
+                all_msgs.append(msg)
+                if msg.document:
+                    fname = get_doc_filename(msg)
+                    if fname.lower().endswith(".apk"):
+                        apks.append((msg, fname))
+            if not apks:
+                print(f"{label} topic {topic_id}: 0 APKs found.", flush=True)
+                return {}
 
-        if test_msgs:
-            newest_date = test_msgs[0][0].date
-            newest_ver = extract_version(f"{test_msgs[0][0].text or ''} {test_msgs[0][1]}")
-            print(f"Topic {TEST_TOPIC_ID} newest APK: msg={test_msgs[0][0].id} {test_msgs[0][1]} date={newest_date} ver={newest_ver}", flush=True)
-            for msg, fname in test_msgs:
-                # Take APKs uploaded within 6 hours of the newest APK (one release batch!)
-                if (newest_date - msg.date).total_seconds() > 6 * 3600:
-                    break
-                variant = detect_variant(fname)
-                if variant not in test_apks:
-                    ver = extract_version(f"{msg.text or ''} {fname}")
-                    if ver == "latest":
-                        ver = newest_ver
-                    test_apks[variant] = (msg, ver)
-                    print(f"  selected test: msg={msg.id} {variant} {ver} -> {fname}", flush=True)
+            print(f"{label} topic {topic_id}: found {len(apks)} recent APK message(s):", flush=True)
+            for msg, fname in apks[:12]:
+                print(f"  candidate: msg={msg.id} date={msg.date} file={fname} text={(msg.text or '')[:80]!r}", flush=True)
 
-        # 2) Scan any release/general/update topics (skip Desktop 11091 and Test 2) for latest Android Stable APKs
-        stable_candidates: list[tuple[object, str, int]] = []
-        for tid, title in topic_titles.items():
-            if tid in (TEST_TOPIC_ID, 11091):
-                continue
-            if not re.search(r"(release|stable|update|build|download|app|apk|general|announcement)", title, re.I):
-                continue
-            async for msg in client.iter_messages(group_entity, reply_to=tid, limit=80):
-                if not msg.document:
-                    continue
-                fname = get_doc_filename(msg)
-                if not fname.lower().endswith(".apk"):
-                    continue
-                if BETA_RE.search(f"{msg.text or ''} {fname}"):
-                    continue
-                stable_candidates.append((msg, fname, tid))
+            newest_date = apks[0][0].date
+            # Try to find a version label in the newest APK or nearby announcement text in the same topic
+            inferred_ver = extract_version(f"{apks[0][0].text or ''} {apks[0][1]}")
+            if inferred_ver == "latest":
+                for m in all_msgs[:20]:
+                    if m.text and abs((newest_date - m.date).total_seconds()) <= 48 * 3600:
+                        v = extract_version(m.text)
+                        if v != "latest":
+                            inferred_ver = v
+                            break
 
-        stable_apks: dict[str, tuple[object, str]] = {}
-        if stable_candidates:
-            stable_candidates.sort(key=lambda x: x[0].date, reverse=True)
-            newest_msg, newest_fname, newest_tid = stable_candidates[0]
-            newest_date = newest_msg.date
-            newest_ver = extract_version(f"{newest_msg.text or ''} {newest_fname}")
-            print(f"Stable topic {newest_tid} ({topic_titles.get(newest_tid)}) newest APK: msg={newest_msg.id} {newest_fname} date={newest_date} ver={newest_ver}", flush=True)
-            for msg, fname, tid in stable_candidates:
-                if (newest_date - msg.date).total_seconds() > 6 * 3600:
+            print(f"{label} topic {topic_id}: newest={apks[0][1]} date={newest_date} inferred_ver={inferred_ver}", flush=True)
+            selected: dict[str, tuple[object, str]] = {}
+            for msg, fname in apks:
+                # Take the full release batch uploaded within 24h of the newest APK
+                if (newest_date - msg.date).total_seconds() > 24 * 3600:
                     continue
                 variant = detect_variant(fname)
-                if variant not in stable_apks:
+                if variant not in selected:
                     ver = extract_version(f"{msg.text or ''} {fname}")
                     if ver == "latest":
-                        ver = newest_ver
-                    stable_apks[variant] = (msg, ver)
-                    print(f"  selected stable: msg={msg.id} topic={tid} {variant} {ver} -> {fname}", flush=True)
+                        ver = inferred_ver
+                    selected[variant] = (msg, ver)
+                    print(f"  selected {label}: msg={msg.id} {variant} {ver} -> {fname}", flush=True)
+            return selected
+
+        test_apks = await collect_topic_batch(TEST_TOPIC_ID, "test")
+        stable_apks = await collect_topic_batch(STABLE_TOPIC_ID, "stable")
 
         # Forward found Telegram APKs directly to @thePixelMusicBot (zero re-upload!)
         sent_stable = 0
