@@ -164,8 +164,8 @@ Page {
           words: "stats history listening played" },
         { key: "backup", text: I18n.t("Backup & restore"), hint: I18n.t("Export and recover your personal data"), icon: "settings_backup_restore", tone: "tertiary", hue: 228,
           words: "backup restore export import" },
-        { key: "about", text: I18n.t("About"), hint: I18n.t("App info, version, updates and credits"), icon: "info", tone: "primary", hue: 55,
-          words: "about version updates update licence license credits" }
+        { key: "about", text: I18n.t("About"), hint: I18n.t("App info, version, updates, support and credits"), icon: "info", tone: "primary", hue: 55,
+          words: "about version updates update licence license credits support donate upi kofi ko-fi telegram supporters donators" }
     ]
     // categories opened from inside another one (not in the list; back returns to the parent)
     readonly property var subCategories: [
@@ -2163,6 +2163,18 @@ Page {
                 id: updatesCard
                 visible: page.shows("about")
                 compact: page.compact
+            }
+
+            // ================= Support (mirrors Android AboutScreen.kt) =================
+            SupportCard {
+                id: supportCard
+                visible: page.shows("about")
+            }
+
+            // ================= Supporters / Donators (mirrors Android SupportersComponents.kt) =================
+            SupportersCard {
+                id: supportersCard
+                visible: page.shows("about")
             }
 
             SettingsCard {

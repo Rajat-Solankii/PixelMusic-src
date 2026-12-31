@@ -210,7 +210,7 @@ impl AuthService {
         };
         // тот же прокси, что у HTTP-клиента из Services::start; пароль подставит restore()
         let proxy = settings_proxy(&settings, None);
-        Arc::new_cyclic(|me| Self {
+        let service = Arc::new_cyclic(|me| Self {
             rt,
             settings,
             api,
@@ -223,7 +223,14 @@ impl AuthService {
             inner: Mutex::new(Inner { started: false, proxy }),
             yt: youtube::YtAuth::new(youtube, youtube_profile_dir),
             me: me.clone(),
-        })
+        });
+        let weak = Arc::downgrade(&service);
+        service.yt.service.client().set_account_updated_handler(Arc::new(move |account| {
+            if let Some(service) = weak.upgrade() {
+                service.persist_rotated_youtube(account);
+            }
+        }));
+        service
     }
 
     fn update(&self, change: impl FnOnce(&mut AuthSnapshot)) {

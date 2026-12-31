@@ -1026,3 +1026,70 @@ async fn the_history_becomes_recent_plays_in_youtubes_order_with_day_estimates()
     );
     assert_eq!(records[0].track.title, "First");
 }
+
+#[tokio::test]
+async fn set_cookie_updates_the_active_account_without_resetting_identity() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let requests: Arc<Mutex<Vec<Request>>> = Arc::default();
+    let recorded = requests.clone();
+    tokio::spawn(async move {
+        let mut index = 0usize;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let Some(request) = read_request(&mut socket).await else { continue };
+            index += 1;
+            let body = fixture("browse_library.json").to_string();
+            let set_cookie = if index == 1 {
+                "Set-Cookie: __Secure-1PSIDTS=rotated_ts; Path=/; HttpOnly; Secure\r\n"
+            } else {
+                ""
+            };
+            let response = format!(
+                "HTTP/1.1 200 Mock\r\nContent-Type: application/json\r\n{set_cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            recorded.lock().unwrap().push(request);
+        }
+    });
+
+    let http = sf_api::Http::new(reqwest::Client::builder().no_proxy().build().expect("client"));
+    let client = InnerTube::new(http).with_base_url(&base).with_retry_delay(Duration::from_millis(1));
+    let persisted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let persisted_seen = persisted.clone();
+    client.set_account_updated_handler(Arc::new(move |updated| {
+        persisted_seen.lock().unwrap().push(updated.cookie);
+    }));
+    let service = YouTubeService::with_client(client);
+    service.set_account(Some(account()));
+    let _ = service.user_playlists().await.expect("first request");
+    let _ = service.user_playlists().await.expect("second request");
+
+    let saved = persisted.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].contains("__Secure-1PSIDTS=rotated_ts"));
+    let seen = requests.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].header("cookie").is_some_and(|cookie| cookie.contains("__Secure-1PSIDTS=rotated_ts")));
+}
+
+#[tokio::test]
+async fn signed_in_fallbacks_send_their_own_origin_and_referer() {
+    use super::client::{TVHTML5, WEB_CREATOR};
+
+    let server = MockServer::start(|_, _| (200, json!({}))).await;
+    let service = server.service();
+    service.set_account(Some(account()));
+
+    let _ = service.client().post(&TVHTML5, "player", json!({ "videoId": "abc" }), Login::Required).await.unwrap();
+    let _ = service.client().post(&WEB_CREATOR, "player", json!({ "videoId": "abc" }), Login::Required).await.unwrap();
+
+    let api = server.api_requests();
+    assert_eq!(api[0].header("origin"), Some("https://www.youtube.com"));
+    assert_eq!(api[0].header("x-origin"), Some("https://www.youtube.com"));
+    assert_eq!(api[0].header("referer"), Some("https://www.youtube.com/"));
+    assert_eq!(api[1].header("origin"), Some("https://studio.youtube.com"));
+    assert_eq!(api[1].header("x-origin"), Some("https://studio.youtube.com"));
+    assert_eq!(api[1].header("referer"), Some("https://studio.youtube.com/"));
+}

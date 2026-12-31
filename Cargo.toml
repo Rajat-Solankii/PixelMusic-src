@@ -15,7 +15,7 @@ members = [
 
 [workspace.package]
 description = "Pixel Music — YouTube Music player on Qt Quick (Material 3 Expressive) and Rust"
-version = "1.0.0-beta"
+version = "1.5.0"
 authors = ["Rajat-Solankii"]
 edition = "2024"
 rust-version = "1.98"

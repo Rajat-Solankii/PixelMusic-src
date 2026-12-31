@@ -1,7 +1,7 @@
 //! The updater end to end against a local fake of GitHub's releases API (`PIXELMUSIC_UPDATE_API` does the
 //! same for a running app): which release each channel offers, the asset for the install kind, and the
-//! download checked against SHA256SUMS.txt. This build is `CARGO_PKG_VERSION` (1.0.0-beta); the fake has a
-//! stable 1.0.0 and a pre-release 1.1.0-beta.1.
+//! download checked against SHA256SUMS.txt. The fake offers stable 99.0.0 and pre-release 99.1.0-beta.1
+//! so the tests keep working as `CARGO_PKG_VERSION` moves forward.
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -142,8 +142,8 @@ impl Drop for Fake {
 fn both(bad_stable_sum: bool) -> impl FnOnce(&str, &mut HashMap<String, (u16, Vec<u8>)>) -> (Value, Value) {
     move |base, routes| {
         let bad = bad_stable_sum.then_some("0000000000000000000000000000000000000000000000000000000000000000");
-        let stable = release(base, routes, "1.0.0", false, bad);
-        let beta = release(base, routes, "1.1.0-beta.1", true, None);
+        let stable = release(base, routes, "99.0.0", false, bad);
+        let beta = release(base, routes, "99.1.0-beta.1", true, None);
         let old = release(base, routes, "0.9.0", false, None);
         (stable.clone(), json!([beta, stable, old]))
     }
@@ -156,14 +156,14 @@ async fn stable_channel_offers_the_newest_stable_release_and_installs_it() {
     let checked = fake.check().await;
     assert_eq!(checked.state, UpdateState::Available, "{checked:?}");
     let offer = checked.offer.clone().unwrap();
-    assert_eq!(offer.version, "1.0.0");
+    assert_eq!(offer.version, "99.0.0");
     assert!(!offer.prerelease);
-    assert_eq!(offer.asset_name, "PixelMusic-1.0.0-windows-x64-portable.zip");
-    assert_eq!(offer.notes, "Notes for 1.0.0");
+    assert_eq!(offer.asset_name, "PixelMusic-99.0.0-windows-x64-portable.zip");
+    assert_eq!(offer.notes, "Notes for 99.0.0");
 
     let done = fake.download().await;
     assert_eq!(done.state, UpdateState::ReadyToInstall, "{done:?}");
-    assert_eq!(std::fs::read(fake.dir.join(&offer.asset_name)).unwrap(), b"portable build 1.0.0");
+    assert_eq!(std::fs::read(fake.dir.join(&offer.asset_name)).unwrap(), b"portable build 99.0.0");
 }
 
 #[tokio::test]
@@ -173,13 +173,13 @@ async fn beta_channel_offers_the_newest_pre_release_and_installs_it() {
     let checked = fake.check().await;
     assert_eq!(checked.state, UpdateState::Available, "{checked:?}");
     let offer = checked.offer.clone().unwrap();
-    assert_eq!(offer.version, "1.1.0-beta.1");
+    assert_eq!(offer.version, "99.1.0-beta.1");
     assert!(offer.prerelease);
-    assert_eq!(offer.asset_name, "PixelMusic-1.1.0-beta.1-windows-x64-portable.zip");
+    assert_eq!(offer.asset_name, "PixelMusic-99.1.0-beta.1-windows-x64-portable.zip");
 
     let done = fake.download().await;
     assert_eq!(done.state, UpdateState::ReadyToInstall, "{done:?}");
-    assert_eq!(std::fs::read(fake.dir.join(&offer.asset_name)).unwrap(), b"portable build 1.1.0-beta.1");
+    assert_eq!(std::fs::read(fake.dir.join(&offer.asset_name)).unwrap(), b"portable build 99.1.0-beta.1");
 }
 
 #[tokio::test]
@@ -187,7 +187,7 @@ async fn an_installed_copy_gets_the_setup_exe() {
     let fake = fake(InstallKind::WindowsInstaller, both(false)).await;
     fake.channel("beta");
     let offer = fake.check().await.offer.unwrap();
-    assert_eq!(offer.asset_name, "PixelMusic-1.1.0-beta.1-Setup.exe");
+    assert_eq!(offer.asset_name, "PixelMusic-99.1.0-beta.1-Setup.exe");
     assert_eq!(fake.download().await.state, UpdateState::ReadyToInstall);
 }
 
@@ -199,7 +199,7 @@ async fn a_damaged_download_is_refused() {
     let done = fake.download().await;
     assert_eq!(done.state, UpdateState::Error, "{done:?}");
     assert!(done.error_text.contains("checksum"), "{}", done.error_text);
-    assert!(!fake.dir.join("PixelMusic-1.0.0-windows-x64-portable.zip").exists());
+    assert!(!fake.dir.join("PixelMusic-99.0.0-windows-x64-portable.zip").exists());
 }
 
 #[tokio::test]
@@ -232,7 +232,7 @@ async fn a_repo_without_releases_is_up_to_date() {
 async fn a_skipped_version_is_marked() {
     let fake = fake(InstallKind::WindowsPortable, both(false)).await;
     fake.channel("beta");
-    fake.settings.set(SettingKey::SkippedVersion, SettingValue::Str("1.1.0-beta.1".into()));
+    fake.settings.set(SettingKey::SkippedVersion, SettingValue::Str("99.1.0-beta.1".into()));
     let checked = fake.check().await;
     assert!(checked.skipped, "{checked:?}");
 }

@@ -100,6 +100,45 @@ pub fn parse_cookies(header: &str) -> Vec<(String, String)> {
     pairs
 }
 
+/// Merges non-empty, non-expired `Set-Cookie` response headers into an existing `Cookie:` header.
+/// Returns `Some(updated)` only when at least one cookie was added or changed. Expired/deleted
+/// updates are skipped so a stray header never wipes a working `SAPISID` session.
+pub fn merge_set_cookies(cookie_header: &str, set_cookie_headers: &[String]) -> Option<String> {
+    if set_cookie_headers.is_empty() {
+        return None;
+    }
+    let mut pairs = parse_cookies(cookie_header);
+    let mut changed = false;
+    for header in set_cookie_headers {
+        let mut parts = header.split(';');
+        let Some(first) = parts.next() else { continue };
+        let expired = parts.any(|raw| {
+            let attr = raw.trim().to_ascii_lowercase();
+            attr == "max-age=0"
+                || attr.starts_with("max-age=-")
+                || (attr.starts_with("expires=") && attr.contains("1970"))
+        });
+        if expired {
+            continue;
+        }
+        let Some((name, value)) = first.split_once('=') else { continue };
+        let (name, value) = (name.trim(), value.trim());
+        if name.is_empty() || value.is_empty() || value.eq_ignore_ascii_case("deleted") {
+            continue;
+        }
+        if let Some((_, existing)) = pairs.iter_mut().find(|(seen, _)| seen == name) {
+            if *existing != value {
+                *existing = value.to_owned();
+                changed = true;
+            }
+        } else {
+            pairs.push((name.to_owned(), value.to_owned()));
+            changed = true;
+        }
+    }
+    changed.then(|| pairs.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; "))
+}
+
 /// `sha1("{timestamp} {sapisid} {origin}")` in lowercase hex (InnerTube.kt:247).
 pub fn compute_sapisid_hash(timestamp: u64, sapisid: &str, origin: &str) -> String {
     format!("{:x}", Sha1::digest(format!("{timestamp} {sapisid} {origin}").as_bytes()))
@@ -513,5 +552,20 @@ mod tests {
         remove_profile(&dir).unwrap();
         assert!(!dir.exists());
         remove_profile(&dir).unwrap();
+    }
+
+    #[test]
+    fn merge_set_cookies_updates_and_adds_without_wiping_session() {
+        let initial = "SAPISID=keep; __Secure-1PSIDTS=old_ts";
+        let headers = vec![
+            "__Secure-1PSIDTS=new_ts; Path=/; HttpOnly; Secure".to_owned(),
+            "__Secure-3PSIDTS=new_3ts; Path=/; Secure".to_owned(),
+            "SAPISID=; Path=/; Max-Age=0".to_owned(),
+            "SID=deleted; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned(),
+            "CONSENT=bad; Max-Age=-1".to_owned(),
+        ];
+        let merged = merge_set_cookies(initial, &headers).expect("changed");
+        assert_eq!(merged, "SAPISID=keep; __Secure-1PSIDTS=new_ts; __Secure-3PSIDTS=new_3ts");
+        assert_eq!(merge_set_cookies(&merged, &["__Secure-1PSIDTS=new_ts; Path=/".to_owned()]), None);
     }
 }

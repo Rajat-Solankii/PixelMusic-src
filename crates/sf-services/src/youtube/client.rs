@@ -1,12 +1,12 @@
 //! InnerTube HTTP client (port of soundwave1 `InnerTube.kt`): client presets, request context, SAPISIDHASH
 //! signing, retries and the anonymous visitor id.
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sf_auth::YouTubeAccount;
-use sf_auth::youtube::ORIGIN;
+use sf_auth::youtube::{ORIGIN, merge_set_cookies};
 
 use super::error::{Result, YouTubeError};
 
@@ -28,6 +28,8 @@ pub struct ClientPreset {
     pub user_agent: &'static str,
     /// false: never send cookies or `onBehalfOfUser`
     pub login_supported: bool,
+    /// `Origin` / `X-Origin` / `SAPISIDHASH` origin (`Referer` is `{origin}/`)
+    pub origin: &'static str,
     pub os_name: Option<&'static str>,
     pub os_version: Option<&'static str>,
     pub device_make: Option<&'static str>,
@@ -44,6 +46,7 @@ pub const WEB_REMIX: ClientPreset = ClientPreset {
     id: "67",
     user_agent: USER_AGENT_WEB,
     login_supported: true,
+    origin: ORIGIN,
     os_name: None,
     os_version: None,
     device_make: None,
@@ -59,6 +62,7 @@ pub const ANDROID_VR: ClientPreset = ClientPreset {
     id: "28",
     user_agent: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)",
     login_supported: false,
+    origin: ORIGIN,
     os_name: Some("Android"),
     os_version: Some("12"),
     device_make: Some("Oculus"),
@@ -92,6 +96,7 @@ pub const IOS: ClientPreset = ClientPreset {
     id: "5",
     user_agent: "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
     login_supported: false,
+    origin: ORIGIN,
     os_name: Some("iOS"),
     os_version: Some("17.5.1.21F90"),
     device_make: Some("Apple"),
@@ -109,6 +114,7 @@ pub const TVHTML5: ClientPreset = ClientPreset {
     id: "7",
     user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
     login_supported: true,
+    origin: "https://www.youtube.com",
     os_name: None,
     os_version: None,
     device_make: None,
@@ -122,6 +128,7 @@ pub const WEB_CREATOR: ClientPreset = ClientPreset {
     id: "62",
     user_agent: USER_AGENT_WEB,
     login_supported: true,
+    origin: "https://studio.youtube.com",
     os_name: None,
     os_version: None,
     device_make: None,
@@ -135,6 +142,7 @@ pub const TVHTML5_SIMPLY_EMBEDDED_PLAYER: ClientPreset = ClientPreset {
     id: "85",
     user_agent: "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
     login_supported: true,
+    origin: "https://www.youtube.com",
     os_name: None,
     os_version: None,
     device_make: None,
@@ -149,6 +157,7 @@ pub const ANDROID_MUSIC: ClientPreset = ClientPreset {
     id: "21",
     user_agent: "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
     login_supported: true,
+    origin: ORIGIN,
     os_name: Some("Android"),
     os_version: Some("15"),
     device_make: Some("Google"),
@@ -164,6 +173,7 @@ pub const WEB: ClientPreset = ClientPreset {
     id: "1",
     user_agent: USER_AGENT_WEB,
     login_supported: false,
+    origin: ORIGIN,
     os_name: None,
     os_version: None,
     device_make: None,
@@ -192,6 +202,8 @@ struct Session {
     hl: String,
 }
 
+type AccountUpdatedHandler = Arc<dyn Fn(YouTubeAccount) + Send + Sync>;
+
 pub struct InnerTube {
     http: sf_api::Http,
     api_base: String,
@@ -203,6 +215,8 @@ pub struct InnerTube {
     visitor_tried: tokio::sync::Mutex<Option<u64>>,
     /// bumped on every change of identity
     generation: AtomicU64,
+    /// called when YouTube rotates cookies via `Set-Cookie` on the same signed-in account
+    on_account_updated: RwLock<Option<AccountUpdatedHandler>>,
 }
 
 impl InnerTube {
@@ -216,6 +230,43 @@ impl InnerTube {
             session: RwLock::new(Session { account: None, visitor_data: None, gl: "US".to_owned(), hl: "en".to_owned() }),
             visitor_tried: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
+            on_account_updated: RwLock::new(None),
+        }
+    }
+
+    /// Registers a listener invoked whenever `Set-Cookie` updates the active account's cookies.
+    pub fn set_account_updated_handler(&self, handler: AccountUpdatedHandler) {
+        *self.on_account_updated.write().unwrap_or_else(|lock| lock.into_inner()) = Some(handler);
+    }
+
+    /// Merges any `Set-Cookie` headers into the active account without bumping identity generation
+    /// (cookie rotation keeps the same account, visitor id, stream cache, and PO tokens).
+    fn capture_cookies(&self, request_generation: u64, headers: &reqwest::header::HeaderMap) {
+        let values: Vec<String> = headers
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok().map(str::to_owned))
+            .collect();
+        if values.is_empty() {
+            return;
+        }
+        let updated = {
+            let mut session = self.session_mut();
+            if self.generation.load(Ordering::SeqCst) != request_generation {
+                return;
+            }
+            let Some(account) = session.account.as_mut() else {
+                return;
+            };
+            let Some(merged) = merge_set_cookies(&account.cookie, &values) else {
+                return;
+            };
+            account.cookie = merged;
+            account.clone()
+        };
+        let handler = self.on_account_updated.read().unwrap_or_else(|lock| lock.into_inner()).clone();
+        if let Some(handler) = handler {
+            handler(updated);
         }
     }
 
@@ -342,6 +393,7 @@ impl InnerTube {
     /// `GET` an absolute address as the signed-in web player (cookie, SAPISIDHASH, the account's visitor id):
     /// the play report of `tracking.rs`. Any 2xx answer is success; the body is not read.
     pub(crate) async fn get_signed(&self, url: &str) -> Result<()> {
+        let request_generation = self.generation.load(Ordering::SeqCst);
         let account = self.account().ok_or(YouTubeError::NotSignedIn)?;
         let mut request = self
             .http_client()?
@@ -358,6 +410,7 @@ impl InnerTube {
             request = request.header("X-Goog-Visitor-Id", visitor);
         }
         let response = request.send().await.map_err(|error| YouTubeError::Network(error.without_url().to_string()))?;
+        self.capture_cookies(request_generation, response.headers());
         match response.status().as_u16() {
             200..=299 => Ok(()),
             401 => Err(YouTubeError::SessionExpired),
@@ -467,10 +520,13 @@ impl InnerTube {
         }
         // a client without cookie support still goes with the account's visitor id; `onBehalfOfUser` without the
         // cookie is answered 401
+        let request_generation = self.generation.load(Ordering::SeqCst);
         let account = user.as_ref().filter(|_| preset.login_supported);
         let visitor_data = self.visitor_data(user.is_some()).await;
         let on_behalf_of = account.and_then(|account| account.data_sync_id.as_deref());
         body["context"] = self.context(preset, visitor_data.as_deref(), on_behalf_of);
+        let origin = preset.origin;
+        let referer = format!("{origin}/");
 
         let url = format!("{}{endpoint}", self.api_base);
         let mut delay = self.retry_delay;
@@ -485,9 +541,9 @@ impl InnerTube {
                 .header("X-Goog-Api-Format-Version", "1")
                 .header("X-YouTube-Client-Name", preset.id)
                 .header("X-YouTube-Client-Version", preset.version)
-                .header("X-Origin", ORIGIN)
-                .header(reqwest::header::ORIGIN, ORIGIN)
-                .header(reqwest::header::REFERER, REFERER)
+                .header("X-Origin", origin)
+                .header(reqwest::header::ORIGIN, origin)
+                .header(reqwest::header::REFERER, &referer)
                 .header(reqwest::header::USER_AGENT, preset.user_agent)
                 .json(&body);
             if let Some(visitor) = &visitor_data {
@@ -496,13 +552,16 @@ impl InnerTube {
             if let Some(account) = &account {
                 request = request.header(reqwest::header::COOKIE, &account.cookie);
                 // signed for now on every attempt: the hash carries the timestamp
-                if let Some(authorization) = account.authorization(ORIGIN) {
+                if let Some(authorization) = account.authorization(origin) {
                     request = request.header(reqwest::header::AUTHORIZATION, authorization);
                 }
             }
             let last = attempt >= MAX_ATTEMPTS;
             match request.send().await {
                 Ok(response) => {
+                    if account.is_some() {
+                        self.capture_cookies(request_generation, response.headers());
+                    }
                     let status = response.status();
                     if status.is_success() {
                         return response.json().await.map_err(|_| YouTubeError::Unexpected("response is not JSON"));

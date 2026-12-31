@@ -1,29 +1,177 @@
-# Release on a v* tag: the same builds as build.yml, published as a GitHub Release.
-# The app checks this repo's latest release and installs the matching asset, verified against SHA256SUMS.txt;
-# asset names must stay stable (see crates/sf-services/src/update).
+# Auto-release to Rajat-Solankii/PixelMusic when Cargo.toml's workspace version changes on main,
+# on a v* tag, or via manual dispatch.
+# Requires repository secret RELEASE_REPO_TOKEN (fine-grained PAT scoped to Rajat-Solankii/PixelMusic
+# with Contents: Read and write).
+# Asset names must stay stable for the in-app updater (see crates/sf-services/src/update).
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.c.outputs.should_release }}
+      tag: ${{ steps.c.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: c
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TARGET_REPO: Rajat-Solankii/PixelMusic
+        run: |
+          read_ver() {
+            awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); split($0,a,"="); print a[2]; exit}'
+          }
+
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::RELEASE_REPO_TOKEN is not set; skipping cross-repo release to $TARGET_REPO."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            cur="$(read_ver < Cargo.toml)"
+            [ -n "$cur" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
+            tag="v$cur"
+
+            if [ "${{ github.event_name }}" = "push" ]; then
+              prev="$(git show HEAD^:Cargo.toml 2>/dev/null | read_ver || true)"
+              if [ "$cur" = "$prev" ]; then
+                echo "Version unchanged ($cur); skipping release."
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$TARGET_REPO/releases/tags/$tag")"
+          if [ "$status" = "200" ]; then
+            echo "Release $tag already exists on $TARGET_REPO; skipping."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Will release $tag to $TARGET_REPO"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
     uses: ./.github/workflows/build.yml
     with:
-      version: ${{ github.ref_name }}
+      version: ${{ needs.check.outputs.tag }}
     secrets: inherit
 
   publish:
     name: GitHub Release
-    needs: build
+    needs: [check, build]
+    if: needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog
+        shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          tags_raw = subprocess.check_output(["git", "tag", "--sort=-creatordate"], text=True).splitlines()
+          prev_tag = next((t.strip() for t in tags_raw if t.strip() and t.strip() != tag), "")
+
+          # First tagged release: start after the original Materialfy 0.5.1 base commit if present.
+          base_ref = prev_tag
+          if not base_ref:
+              try:
+                  subprocess.check_call(["git", "cat-file", "-e", "0ae373a^{commit}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  base_ref = "0ae373a^"
+              except subprocess.CalledProcessError:
+                  base_ref = ""
+
+          cmd = ["git", "log", "--no-merges", "--pretty=format:%s"]
+          if base_ref:
+              cmd.append(f"{base_ref}..HEAD")
+          else:
+              cmd.extend(["-n", "50"])
+          lines = [l.strip() for l in subprocess.check_output(cmd, text=True).splitlines() if l.strip()]
+
+          features, fixes, polish, other = [], [], [], []
+          skip_prefixes = ("chore", "ci", "test", "docs", "build", "wip")
+          seen = set()
+          for line in lines:
+              m = re.match(r"^([a-zA-Z]+)(?:\([^)]*\))?!?:\s*(.+)$", line)
+              if m:
+                  kind, rest = m.group(1).lower(), m.group(2).strip()
+                  key = rest.lower()
+                  if key in seen or kind in skip_prefixes:
+                      continue
+                  seen.add(key)
+                  if kind == "feat":
+                      features.append(f"- {rest}")
+                  elif kind == "fix":
+                      fixes.append(f"- {rest}")
+                  elif kind in ("design", "style", "perf", "refactor"):
+                      polish.append(f"- {rest}")
+                  else:
+                      other.append(f"- {rest}")
+              else:
+                  key = line.lower()
+                  if key not in seen and not line.lower().startswith("minor bug"):
+                      seen.add(key)
+                      other.append(f"- {line}")
+
+          def cap(items, limit=8):
+              if len(items) <= limit:
+                  return items
+              return items[:limit] + [f"- ...and {len(items) - limit} more"]
+
+          sections = []
+          if features:
+              sections.append("### Features\n" + "\n".join(cap(features, 10)))
+          if fixes:
+              sections.append("### Fixes\n" + "\n".join(cap(fixes, 8)))
+          if polish:
+              sections.append("### Design & Polish\n" + "\n".join(cap(polish, 5)))
+          if not sections and other:
+              sections.append("### Changes\n" + "\n".join(cap(other, 8)))
+
+          body = "## What's changed\n\n" + ("\n\n".join(sections) if sections else "- Maintenance and improvements")
+          if prev_tag:
+              body += f"\n\n**Full Changelog:** https://github.com/Rajat-Solankii/PixelMusic-src/compare/{prev_tag}...{tag}"
+          Path("RELEASE_NOTES.md").write_text(body + "\n", encoding="utf-8")
+          print(body)
+          PY
+
       - uses: actions/download-artifact@v8
         with:
           pattern: pixelmusic-*
@@ -37,10 +185,12 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          name: PixelMusic ${{ github.ref_name }}
-          tag_name: ${{ github.ref_name }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
+          repository: Rajat-Solankii/PixelMusic
+          token: ${{ secrets.RELEASE_REPO_TOKEN }}
+          name: PixelMusic ${{ needs.check.outputs.tag }}
+          tag_name: ${{ needs.check.outputs.tag }}
+          prerelease: ${{ contains(needs.check.outputs.tag, '-') }}
+          body_path: RELEASE_NOTES.md
           fail_on_unmatched_files: true
           files: |
             dist/*-Setup.exe

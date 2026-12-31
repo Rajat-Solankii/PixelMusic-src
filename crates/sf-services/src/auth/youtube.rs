@@ -266,6 +266,22 @@ impl AuthService {
         }
     }
 
+    /// Persist rotated cookies received via `Set-Cookie` while still signed in to the same session.
+    pub(super) fn persist_rotated_youtube(self: &Arc<Self>, account: YouTubeAccount) {
+        let generation = self.yt.generation.load(Ordering::SeqCst);
+        self.spawn(move |service| async move {
+            if !service.yt_current(generation) || !service.is_youtube_signed_in() {
+                return;
+            }
+            if service.yt.service.client().account().as_ref().map(|current| &current.cookie) != Some(&account.cookie) {
+                return;
+            }
+            if let Err(error) = service.store.lease(Slot::YouTube).save(StoredGrant::YouTube(account)).await {
+                tracing::warn!("rotated YouTube cookies not saved: {error:#}");
+            }
+        });
+    }
+
     /// Re-read the account card (name, email, avatar) from YouTube Music.
     pub fn refresh_youtube_account(&self) {
         let Some(account) = self.yt.service.client().account() else { return };
@@ -327,6 +343,9 @@ impl AuthService {
         account.email = Some(card.email.clone());
         account.avatar = Some(card.avatar.clone());
         if fresh || changed {
+            if let Some(current) = self.yt.service.client().account() {
+                account.cookie = current.cookie;
+            }
             self.yt.service.client().set_account(Some(account.clone()));
             if let Err(error) = self.store.lease(Slot::YouTube).save(StoredGrant::YouTube(account)).await {
                 tracing::warn!("YouTube sign-in not saved: {error:#}");

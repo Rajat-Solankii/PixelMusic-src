@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "md3-model"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "mf-i18n",
  "serde",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "mf-i18n"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "mf-lyrics"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "mf-platform"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "dirs",
  "libc",
@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "mf-theme"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "image",
  "material-colors",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "pixelmusic"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "cxx",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "sf-api"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "sf-auth"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -4004,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "sf-player"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "sf-services"
-version = "1.0.0-beta"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
