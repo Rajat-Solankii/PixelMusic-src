@@ -183,6 +183,13 @@ jobs:
           ls -la dist
           cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
+      - name: Upload release notes for bot announcement
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
+
       - uses: softprops/action-gh-release@v3
         with:
           repository: Rajat-Solankii/PixelMusic
@@ -199,3 +206,41 @@ jobs:
             dist/*.tar.gz
             dist/*.dmg
             dist/SHA256SUMS.txt
+
+  notify-bot:
+    name: Upload to Build Channel & Notify Bot
+    needs: [check, build, publish]
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pixelmusic-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: .
+      - name: Install Pyrofork for Telegram upload
+        run: python3 -m pip install --quiet pyrofork TgCrypto-pyrofork
+      - name: Upload installers to build channel & trigger @thePixelMusicBot
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_BUILD_CHAT_ID || secrets.TELEGRAM_CHAT_ID }}
+          BOT_WORKER_URL: ${{ secrets.BOT_WORKER_URL || 'https://pixelmusic-telegram-bot.rajatsolanki1210.workers.dev' }}
+          RELEASE_WEBHOOK_SECRET: ${{ secrets.RELEASE_WEBHOOK_SECRET }}
+          MODE: release-webhook
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.tag }}
+          RELEASE_NOTES_PATH: RELEASE_NOTES.md
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::notice::Telegram secrets are not set; skipping bot upload/announcement."
+            exit 0
+          fi
+          python3 .github/scripts/publish_telegram.py dist

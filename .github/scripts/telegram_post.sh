@@ -72,7 +72,7 @@ while IFS= read -r -d '' file; do
         continue
     fi
     echo "uploading $name ($((size / 1024 / 1024)) MB)"
-    args=(--form-string "chat_id=${TELEGRAM_CHAT_ID}" --form-string "caption=${name}" -F "document=@${file}")
+    args=(--form-string "chat_id=${TELEGRAM_CHAT_ID}" -F "document=@${file}")
     [ -n "$message_id" ] && args+=(--form-string "reply_to_message_id=${message_id}")
     if curl -sS --fail-with-body --retry 2 --max-time 600 "${API}/sendDocument" "${args[@]}" >/dev/null; then
         sent=$((sent + 1))

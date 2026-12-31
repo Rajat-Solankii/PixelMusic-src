@@ -12,11 +12,15 @@ Usage: python3 .github/scripts/publish_telegram.py dist
 """
 
 import asyncio
+import datetime
 import html
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 MAX_MESSAGE_CHARS = 4096
@@ -136,13 +140,101 @@ def build_message_html(packages: list[Path]) -> str:
     return f"{prefix}{chr(10).join(kept) or '• New build'}{suffix}"
 
 
+def detect_desktop_variant(file_name: str) -> str:
+    lower = file_name.lower()
+    if "sha256" in lower or "checksum" in lower:
+        return "checksums"
+    if "macos" in lower and ("arm64" in lower or "silicon" in lower):
+        return "mac-arm64"
+    if "macos" in lower and ("x86_64" in lower or "intel" in lower):
+        return "mac-x64"
+    if lower.endswith((".dmg", ".pkg")):
+        return "macos"
+    if "aarch64" in lower and lower.endswith(".appimage"):
+        return "linux-arm64"
+    if lower.endswith(".appimage"):
+        return "linux-appimage"
+    if lower.endswith(".deb"):
+        return "linux-deb"
+    if lower.endswith(".rpm"):
+        return "linux-rpm"
+    if "linux" in lower and "aarch64" in lower:
+        return "linux-arm64-tar"
+    if "linux" in lower and "x86_64" in lower:
+        return "linux-tar"
+    if "portable" in lower and lower.endswith(".zip"):
+        return "win-portable"
+    if lower.endswith((".exe", ".msi")) or "setup" in lower:
+        return "windows"
+    return "desktop"
+
+
+def bot_api_call(bot_token: str, method: str, payload: dict) -> dict:
+    url = f"https://api.telegram.org/bot{bot_token}/{method}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegram {method} failed: {data}")
+    return data["result"]
+
+
+def resolve_bot_file_id(bot_token: str, chat_id: int | str, message_id: int) -> dict:
+    fwd = bot_api_call(
+        bot_token,
+        "forwardMessage",
+        {
+            "chat_id": chat_id,
+            "from_chat_id": chat_id,
+            "message_id": message_id,
+            "disable_notification": True,
+        },
+    )
+    temp_msg_id = fwd["message_id"]
+    doc = fwd.get("document") or {}
+    try:
+        bot_api_call(bot_token, "deleteMessage", {"chat_id": chat_id, "message_id": temp_msg_id})
+    except Exception as exc:
+        print(f"Warning: could not delete temp forwarded message {temp_msg_id}: {exc}", flush=True)
+    if not doc.get("file_id"):
+        raise RuntimeError(f"forwardMessage did not return document.file_id for message {message_id}")
+    return doc
+
+
+def notify_bot_webhook(worker_url: str, secret: str, payload: dict) -> dict:
+    endpoint = f"{worker_url.rstrip('/')}/webhook/release"
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Secret": secret,
+            "User-Agent": "PixelMusic-Desktop-Release-CI/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"Bot webhook HTTP {exc.code}: {detail}") from exc
+
+
 async def publish(dist: Path) -> None:
     from pyrogram import Client
     from pyrogram.enums import ParseMode
 
+    mode = os.environ.get("MODE", "summary").strip().lower()
     chat_id = parse_chat_id(os.environ["TELEGRAM_CHAT_ID"])
     raw_thread_id = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
     thread_id = int(raw_thread_id) if raw_thread_id.isdigit() else None
+    bot_token = os.environ["TELEGRAM_BOT_TOKEN"]
 
     packages = collect_packages(dist)
     for package in packages:
@@ -154,7 +246,7 @@ async def publish(dist: Path) -> None:
         name="pixelmusic_build_publisher",
         api_id=int(os.environ["TELEGRAM_API_ID"]),
         api_hash=os.environ["TELEGRAM_API_HASH"],
-        bot_token=os.environ["TELEGRAM_BOT_TOKEN"],
+        bot_token=bot_token,
         in_memory=True,
         workers=8,
         max_concurrent_transmissions=4,
@@ -171,6 +263,90 @@ async def publish(dist: Path) -> None:
             raise
         target = resolved_chat.id
         print(f"Resolved channel: {resolved_chat.title} ({target})", flush=True)
+
+        if mode == "release-webhook":
+            raw_tag = (os.environ.get("TAG") or os.environ.get("VERSION") or "").strip()
+            tag = raw_tag if raw_tag.lower().startswith("v") else f"v{raw_tag}"
+            is_beta = bool(re.search(r"(alpha|beta|rc\d*|nightly|preview|pre-?release|test)", tag, re.I))
+            channel = "desktop-test" if is_beta else "desktop-stable"
+            notes_path = os.environ.get("RELEASE_NOTES_PATH", "RELEASE_NOTES.md").strip()
+            notes_body = ""
+            if notes_path and Path(notes_path).is_file():
+                notes_body = Path(notes_path).read_text(encoding="utf-8").strip()
+
+            cached_builds: list[dict] = []
+            failed: list[str] = []
+            for package in packages_to_send:
+                size_bytes = package.stat().st_size
+                print(f"Uploading {package.name} ({size_label(package)}) silently to build channel...", flush=True)
+                sent_msg = None
+                for attempt in range(1, 4):
+                    try:
+                        sent_msg = await app.send_document(
+                            chat_id=target,
+                            document=str(package),
+                            file_name=package.name,
+                            reply_to_message_id=thread_id,
+                            force_document=True,
+                            disable_notification=True,
+                        )
+                        print(f"Uploaded {package.name} (msg {sent_msg.id})", flush=True)
+                        break
+                    except Exception as exc:
+                        print(f"[Attempt {attempt}/3] Failed uploading {package.name}: {exc}", flush=True)
+                        if attempt == 3:
+                            failed.append(package.name)
+                        else:
+                            await asyncio.sleep(5 * attempt)
+                if sent_msg is None:
+                    continue
+                doc = resolve_bot_file_id(bot_token, target, sent_msg.id)
+                variant = detect_desktop_variant(package.name)
+                cached_builds.append(
+                    {
+                        "channel": channel,
+                        "variant": variant,
+                        "version": tag,
+                        "fileId": doc["file_id"],
+                        "fileName": package.name,
+                        "fileSize": doc.get("file_size") or size_bytes,
+                        "mimeType": doc.get("mime_type") or "application/octet-stream",
+                    }
+                )
+                print(f"Indexed Bot API file_id for {channel}:{variant} ({tag})", flush=True)
+
+            worker_url = os.environ.get(
+                "BOT_WORKER_URL",
+                "https://pixelmusic-telegram-bot.rajatsolanki1210.workers.dev",
+            ).strip()
+            webhook_secret = os.environ.get("RELEASE_WEBHOOK_SECRET", "").strip()
+            if not webhook_secret:
+                print(
+                    "::warning::RELEASE_WEBHOOK_SECRET is not set; installers were uploaded to the build channel "
+                    "but @thePixelMusicBot was NOT notified to cache/announce them.",
+                    flush=True,
+                )
+            elif cached_builds:
+                payload = {
+                    "channel": channel,
+                    "repo": "Rajat-Solankii/PixelMusic",
+                    "tag": tag,
+                    "release": {
+                        "tag_name": tag,
+                        "name": f"PixelMusic {tag}",
+                        "body": notes_body,
+                        "html_url": f"https://github.com/Rajat-Solankii/PixelMusic/releases/tag/{tag}",
+                        "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "prerelease": is_beta,
+                    },
+                    "cachedBuilds": cached_builds,
+                    "skipBroadcast": False,
+                }
+                result = notify_bot_webhook(worker_url, webhook_secret, payload)
+                print(f"Bot webhook response: {json.dumps(result)}", flush=True)
+            if failed:
+                sys.exit(1)
+            return
 
         summary = await app.send_message(
             chat_id=target,
@@ -190,8 +366,6 @@ async def publish(dist: Path) -> None:
                         chat_id=target,
                         document=str(package),
                         file_name=package.name,
-                        caption=html.escape(package.name),
-                        parse_mode=ParseMode.HTML,
                         reply_to_message_id=reply_to,
                         force_document=True,
                     )

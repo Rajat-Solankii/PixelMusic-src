@@ -173,16 +173,10 @@ async def main() -> None:
                                 break
                             f.write(chunk)
 
-                    topic_caption = (
-                        f"PixelMusic Desktop {tag}\n"
-                        f"#{'beta' if is_beta else 'stable'} #{variant}\n"
-                        f"{name} · {size_mb:.1f} MB"
-                    )
                     print(f"  uploading {name} to topic {TOPIC_ID} ...", flush=True)
                     await client.send_file(
                         group_entity,
                         str(out_path),
-                        caption=topic_caption,
                         reply_to=TOPIC_ID,
                         force_document=True,
                         attributes=[DocumentAttributeFilename(file_name=name)],
